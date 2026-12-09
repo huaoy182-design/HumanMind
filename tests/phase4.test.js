@@ -252,7 +252,7 @@ describe('Phase 4: 多渠道 API 路由中心（adapters/apiRouter.js）', () =>
 
   it('硅基流动快捷预设应包含标准地址与常用参考模型', () => {
     const preset = createSiliconFlowPreset();
-    expect(preset.name).toBe('硅基流动 (SiliconFlow)');
+    expect(preset.name).toContain('硅基流动 (SiliconFlow');
     expect(preset.baseUrl).toBe('https://api.siliconflow.cn/v1');
     expect(preset.apiKey).toBe('');
     expect(SILICONFLOW_RECOMMENDED_MODELS.embedding).toContain('BAAI/bge-m3');

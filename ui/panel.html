@@ -267,6 +267,11 @@
               模拟「低落期被温暖鼓舞」情绪冲击
             </button>
           </div>
+          <div class="hm-btn-row">
+            <button type="button" id="hm-btn-bootstrap-worldinfo" class="hm-btn hm-btn-secondary hm-btn-full">
+              从角色卡 / 世界书重新读取并完善面板
+            </button>
+          </div>
         </div>
 
         <!-- 折叠子区：双向 6 维人格、静态锚点、实时姿态与博弈预览 -->
@@ -614,6 +619,10 @@
               <input type="checkbox" id="hm-behavior-auto-consolidate" class="hm-checkbox" checked />
               <span>冷场超时 / 跨天自动执行睡眠深度巩固</span>
             </label>
+            <label class="hm-switch-label" for="hm-behavior-auto-bootstrap">
+              <input type="checkbox" id="hm-behavior-auto-bootstrap" class="hm-checkbox" checked />
+              <span>新角色出现时自动读取世界书设定并完善面板</span>
+            </label>
             <label class="hm-switch-label" for="hm-behavior-debug-log">
               <input type="checkbox" id="hm-behavior-debug-log" class="hm-checkbox" />
               <span>在浏览器控制台输出调试日志</span>
@@ -624,13 +633,21 @@
         <!-- API 渠道池管理 -->
         <div class="hm-card">
           <div class="hm-card-header">
-            <span class="hm-card-title">API 渠道池（Providers）</span>
+            <span class="hm-card-title">API 渠道池（推荐双通道分工）</span>
+          </div>
+          <div class="hm-muted">
+            推荐分工：<strong>硅基流动</strong>专职向量检索（Embedding）与精排（Reranker）；<strong>另一个通用主力 API</strong> 负责其余所有事（快速情绪评估、每轮异步抽取、睡眠巩固与新角色世界书建档）。
           </div>
           <div class="hm-btn-row">
             <button type="button" id="hm-btn-add-siliconflow" class="hm-btn hm-btn-accent">
-              + 一键添加硅基流动预设
+              + 一键配硅基流动（向量/精排）
             </button>
-            <button type="button" id="hm-btn-new-provider" class="hm-btn hm-btn-secondary">
+            <button type="button" id="hm-btn-add-general-api" class="hm-btn hm-btn-accent">
+              + 一键配通用主力 API（其他任务）
+            </button>
+          </div>
+          <div class="hm-btn-row">
+            <button type="button" id="hm-btn-new-provider" class="hm-btn hm-btn-secondary hm-btn-full">
               + 新增自定义渠道
             </button>
           </div>
@@ -664,9 +681,9 @@
 
         <!-- 全局默认后台文本 API -->
         <div class="hm-card">
-          <div class="hm-card-title">全局默认后台文本 API（一键兜底）</div>
+          <div class="hm-card-title">全局默认后台文本 API（通用主力 API · 负责除向量外全部任务）</div>
           <div class="hm-muted">
-            下方任意文本槽位（快速评估 / 异步抽取 / 深度巩固）留空渠道或模型时，将自动继承此处默认配置。
+            新角色世界书自动建档、快速评估、每轮抽取与睡眠巩固将自动使用此处配置的「另一个通用主力 API」，与硅基流动（向量/精排）完全解耦。
           </div>
           <div class="hm-field">
             <label for="hm-default-text-provider">默认后台渠道</label>

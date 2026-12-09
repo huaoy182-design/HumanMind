@@ -234,6 +234,8 @@ describe('Phase 0: 默认状态与默认配置生成（v3 6维连续正交空间
       createdAt: fixedNow,
       updatedAt: fixedNow,
       lastConsolidatedAt: null,
+      bootstrappedAt: null,
+      bootstrapSource: '',
       turnCount: 0,
     });
 
@@ -297,6 +299,7 @@ describe('Phase 0: 默认状态与默认配置生成（v3 6维连续正交空间
         simulatedTimeMs: null,
         autoExtractOnMessage: true,
         autoConsolidateOnIdle: true,
+        autoBootstrapFromWorldInfo: true,
         maxRetrievedMemories: 6,
         debugLogging: false,
       },
@@ -708,6 +711,8 @@ describe('Phase 0: normalizeState 缺失修复、越界裁剪与旧版兼容迁�
       createdAt: fixedNow,
       updatedAt: fixedNow,
       lastConsolidatedAt: fixedNow,
+      bootstrappedAt: null,
+      bootstrapSource: '',
       turnCount: 0,
     });
   });
@@ -818,6 +823,7 @@ describe('Phase 0: normalizeSettings 校验与安全防御', () => {
       simulatedTimeMs: Date.parse('2026-01-01T00:00:00Z'),
       autoExtractOnMessage: true,
       autoConsolidateOnIdle: true,
+      autoBootstrapFromWorldInfo: true,
       maxRetrievedMemories: FIELD_BOUNDS.maxRetrievedMemories.max,
       debugLogging: false,
     });

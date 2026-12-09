@@ -16,6 +16,7 @@ import {
   FACT_STATUSES,
   FIELD_BOUNDS,
   RELATIONSHIP_STAGES,
+  SUPPRESSED_STATUSES,
   TRAIT_AXES,
   clamp,
   createEpisodicMemory,
@@ -975,6 +976,377 @@ export function applySleepConsolidation(state, parsedJson, now) {
 
   // 7. 刷新巩固时间戳
   nextState.meta.lastConsolidatedAt = Math.max(nextState.meta.createdAt, nowMs);
+  nextState.meta.updatedAt = Math.max(nextState.meta.createdAt, nowMs);
+
+  return nextState;
+}
+
+/* ============================================================================
+ * 6. 新角色卡与世界书（World Info / Lorebook）自动建档与面板完善
+ * ============================================================================ */
+
+/**
+ * @typedef {Object} CharacterWorldBookProfile
+ * @property {string} [characterId]
+ * @property {string} [characterName]
+ * @property {string} [description]
+ * @property {string} [personality]
+ * @property {string} [scenario]
+ * @property {string[]} [worldNames]
+ * @property {Array<{ title?: string, keys?: string[], content: string, source?: string }>} [loreEntries]
+ * @property {string} [combinedText]
+ */
+
+/**
+ * 构造「新角色世界书自动建档」Prompt（交给通用主力 API，绝不走硅基流动向量 API）。
+ *
+ * @param {unknown} state
+ * @param {CharacterWorldBookProfile | null | undefined} profileData
+ * @returns {BuiltPromptMessages}
+ */
+export function buildCharacterBootstrapPrompt(state, profileData) {
+  const safeState = normalizeState(state);
+  const src = isRecord(profileData) ? profileData : {};
+  const charName = typeof src.characterName === 'string' && src.characterName.trim() ? src.characterName.trim() : '当前角色';
+  const combinedText = typeof src.combinedText === 'string' ? src.combinedText.trim().slice(0, 6000) : '';
+
+  const system = [
+    '你是 HumanMind 认知引擎的角色初始化建档专家。请根据下方角色卡与世界书（World Info / Lorebook）中关于该角色的设定，严格输出单一合法 JSON 对象，不要输出任何解释文字。',
+    '任务目标：将角色设定精准转化为面板所需的 6 维连续人格参数、静态锚点、作息、防打脸核心设定、雷区/安抚项、初始知识图谱与潜在压抑心事。',
+    '字段说明：',
+    '1. selfTraits：6 维连续人格（每项 0~1）：warmth(0高冷~1热情)、reactivity(0钝感平稳~1敏感易怒)、dominance(0顺从~1强势主导)、guard(0直球低设防~1高防备克制)、empathy(0冷硬~1心软共情)、expressiveness(0口是心非嘴硬~1直率坦诚)。',
+    '2. approachIntent：初始对用户的亲近意图（-1 疏远 ~ +1 主动亲近，默认 0）。',
+    '3. selfAwareness：一句话概括角色的一阶自我认知（知道自己有什么性格特点或习惯）。',
+    '4. mirrorCognition：{ perceivedSelfByUser: "角色认为外人/对方眼中的自己是什么样", observedUserAdaptations: [] }。',
+    '5. profile：{ coreValues: ["3~5条核心价值观"], speechStyle: "简短语言风格底色", sleepSchedule: { lateNightStartHour: 0~23, lateNightEndHour: 0~23 } }。',
+    '6. triggers：{ landmines: ["绝对雷区词"], soothers: ["安抚/喜欢的事物"] }。',
+    '7. selfFacts：从角色卡与世界书提炼 4~10 条关键身份、背景、习惯、人际关系或承诺，格式 [{ "key": "属性", "value": "设定值", "confidence": 0.95 }]。',
+    '8. graphTriples：提取角色与重要人物/地点/物品的关系三元组 [{ "source": "角色名或实体", "relation": "关系", "target": "目标实体" }]（最多 8 条）。',
+    '9. initialSuppressed：仅当世界书明确提到角色藏在心底、不轻易吐露的心事/秘密/暗恋时提取 1~2 条 [{ "content": "心事", "minIntimacy": 0.65, "requiredLowInhibition": 0.35 }]，否则返回空数组。',
+    '10. initialMood：{ baselineValence(-1~1), baselineArousal(0~1), baselineAnger(0~1) }。',
+    '',
+    '严格按以下 JSON Schema 输出：',
+    '{',
+    '  "selfTraits": { "warmth": 0.5, "reactivity": 0.5, "dominance": 0.5, "guard": 0.5, "empathy": 0.5, "expressiveness": 0.5 },',
+    '  "approachIntent": 0,',
+    '  "selfAwareness": "",',
+    '  "mirrorCognition": { "perceivedSelfByUser": "", "observedUserAdaptations": [] },',
+    '  "profile": { "coreValues": [], "speechStyle": "", "sleepSchedule": { "lateNightStartHour": 23, "lateNightEndHour": 5 } },',
+    '  "triggers": { "landmines": [], "soothers": [] },',
+    '  "selfFacts": [{ "key": "身份", "value": "设定值", "confidence": 0.95 }],',
+    '  "graphTriples": [{ "source": "角色", "relation": "关系", "target": "实体" }],',
+    '  "initialSuppressed": [],',
+    '  "initialMood": { "baselineValence": 0, "baselineArousal": 0.3, "baselineAnger": 0 }',
+    '}',
+  ].join('\n');
+
+  const user = [
+    `[待建档角色名] ${charName}`,
+    `[当前已有事实数] ${safeState.self_model.facts.length}`,
+    '[角色卡与世界书相关设定原文]',
+    combinedText || '（暂无补充设定文本）',
+  ].join('\n');
+
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ];
+}
+
+/**
+ * 纯本地零 API 兜底建档器：当通用主力 API 未配置或离线时，
+ * 直接从角色卡与世界书条目中结构化提炼事实、作息、风格与图谱边以完善面板。
+ *
+ * @param {CharacterWorldBookProfile | null | undefined} profileData
+ * @returns {Record<string, unknown>}
+ */
+export function extractLocalBootstrapProfile(profileData) {
+  const src = isRecord(profileData) ? profileData : {};
+  const charName =
+    typeof src.characterName === 'string' && src.characterName.trim().length > 0
+      ? src.characterName.trim()
+      : '角色';
+  const description = typeof src.description === 'string' ? src.description.trim() : '';
+  const personality = typeof src.personality === 'string' ? src.personality.trim() : '';
+  const scenario = typeof src.scenario === 'string' ? src.scenario.trim() : '';
+  const loreEntries = Array.isArray(src.loreEntries) ? src.loreEntries : [];
+  const fullText = [
+    description,
+    personality,
+    scenario,
+    ...loreEntries.map((e) => `${e?.title || ''} ${e?.content || ''}`),
+  ]
+    .join('\n')
+    .trim();
+
+  /** @type {Array<{ key: string, value: string, confidence: number }>} */
+  const selfFacts = [];
+  /** @type {Array<{ source: string, relation: string, target: string }>} */
+  const graphTriples = [];
+
+  if (personality.length > 0) {
+    selfFacts.push({
+      key: '性格底色',
+      value: personality.replace(/\s+/g, ' ').slice(0, 120),
+      confidence: 0.9,
+    });
+  }
+  if (description.length > 0) {
+    selfFacts.push({
+      key: '基础设定',
+      value: description.replace(/\s+/g, ' ').slice(0, 140),
+      confidence: 0.9,
+    });
+  }
+  if (scenario.length > 0) {
+    selfFacts.push({
+      key: '初始情境',
+      value: scenario.replace(/\s+/g, ' ').slice(0, 120),
+      confidence: 0.85,
+    });
+  }
+
+  // 从世界书条目中提取结构化事实与初始图谱
+  for (const entry of loreEntries.slice(0, 8)) {
+    if (!isRecord(entry) || typeof entry.content !== 'string') continue;
+    const cleanedContent = entry.content.replace(/\s+/g, ' ').trim();
+    if (cleanedContent.length === 0) continue;
+    const rawTitle =
+      typeof entry.title === 'string' && entry.title.trim().length > 0
+        ? entry.title.trim()
+        : Array.isArray(entry.keys) && typeof entry.keys[0] === 'string' && entry.keys[0].trim()
+          ? entry.keys[0].trim()
+          : `世界书设定`;
+    const keyName = rawTitle.slice(0, 24);
+    selfFacts.push({
+      key: keyName,
+      value: cleanedContent.slice(0, 140),
+      confidence: 0.9,
+    });
+    if (keyName !== charName && keyName !== '世界书设定') {
+      graphTriples.push({
+        source: charName,
+        relation: '关联设定',
+        target: keyName,
+      });
+    }
+  }
+
+  // 从正文中识别显式标注的「字段：值」结构（如 雷区：xxx / 价值观：xxx / 口癖：xxx）
+  /** @param {RegExp} regex */
+  const extractLabeledList = (regex) => {
+    const match = fullText.match(regex);
+    if (!match || !match[1]) return [];
+    return match[1]
+      .split(/[,，、;；/]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s.length <= 24)
+      .slice(0, 6);
+  };
+
+  const landmines = extractLabeledList(/(?:雷区|禁忌|讨厌|忌讳)[：:]\s*([^\n。]+)/);
+  const soothers = extractLabeledList(/(?:喜好|喜欢|安抚|偏爱)[：:]\s*([^\n。]+)/);
+  const coreValues = extractLabeledList(/(?:价值观|原则|信条|底线)[：:]\s*([^\n。]+)/);
+  const speechMatch = fullText.match(/(?:语言风格|说话风格|口癖|语气)[：:]\s*([^\n。]+)/);
+  const speechStyle = speechMatch && speechMatch[1] ? speechMatch[1].trim().slice(0, 80) : '';
+
+  // 作息窗口简单识别（夜猫子 / 熬夜 -> 01:00~07:00，早睡 -> 22:00~05:00）
+  let sleepSchedule = { lateNightStartHour: 23, lateNightEndHour: 5 };
+  if (/夜猫子|习惯熬夜|凌晨才睡|晚睡/.test(fullText)) {
+    sleepSchedule = { lateNightStartHour: 1, lateNightEndHour: 7 };
+  } else if (/早睡|作息规律|十点睡/.test(fullText)) {
+    sleepSchedule = { lateNightStartHour: 22, lateNightEndHour: 5 };
+  }
+
+  return {
+    selfAwareness: personality ? personality.replace(/\s+/g, ' ').slice(0, 80) : '',
+    profile: {
+      coreValues,
+      speechStyle,
+      sleepSchedule,
+    },
+    triggers: {
+      landmines,
+      soothers,
+    },
+    selfFacts: selfFacts.slice(0, 10),
+    graphTriples: graphTriples.slice(0, 8),
+  };
+}
+
+/**
+ * 将角色卡/世界书建档结果合并写入状态（纯函数，绝不修改原 state）。
+ *
+ * @param {unknown} state
+ * @param {unknown} bootstrapData
+ * @param {{ now?: Date | number | string, source?: 'llm' | 'local' }} [options]
+ * @returns {HumanMindState}
+ */
+export function applyCharacterBootstrap(state, bootstrapData, options = {}) {
+  const nowMs = resolveNowMs(options?.now);
+  const source = options?.source === 'llm' ? 'llm' : 'local';
+  const nextState = normalizeState(state, { now: nowMs });
+  const payload = unwrapParsedPayload(bootstrapData);
+  if (payload === null) {
+    return nextState;
+  }
+
+  // 1. 6 维连续人格参数
+  if (isRecord(payload.selfTraits)) {
+    for (const axis of TRAIT_AXES) {
+      const rawVal = payload.selfTraits[axis];
+      if (rawVal === undefined || rawVal === null || rawVal === '') continue;
+      nextState.self_model.traits[axis] = cleanFloat(
+        clamp(rawVal, FIELD_BOUNDS.trait.min, FIELD_BOUNDS.trait.max, nextState.self_model.traits[axis]),
+      );
+    }
+  }
+
+  // 2. 初始亲近意图与一阶自我认知
+  if (payload.approachIntent !== undefined && payload.approachIntent !== null && payload.approachIntent !== '') {
+    nextState.self_model.approachIntent = cleanFloat(
+      clamp(payload.approachIntent, -1, 1, nextState.self_model.approachIntent),
+    );
+  }
+  if (typeof payload.selfAwareness === 'string' && payload.selfAwareness.trim().length > 0) {
+    nextState.self_model.selfAwareness = payload.selfAwareness.trim();
+  }
+
+  // 3. 二阶镜像自我认知
+  if (isRecord(payload.mirrorCognition)) {
+    const perceived =
+      typeof payload.mirrorCognition.perceivedSelfByUser === 'string'
+        ? payload.mirrorCognition.perceivedSelfByUser.trim()
+        : '';
+    if (perceived.length > 0) {
+      nextState.self_model.mirrorCognition.perceivedSelfByUser = perceived;
+    }
+    if (Array.isArray(payload.mirrorCognition.observedUserAdaptations)) {
+      nextState.self_model.mirrorCognition.observedUserAdaptations = mergeUniqueStrings(
+        nextState.self_model.mirrorCognition.observedUserAdaptations,
+        payload.mirrorCognition.observedUserAdaptations,
+        MAX_OBSERVED_ADAPTATIONS,
+      );
+    }
+  }
+
+  // 4. 静态基础人设锚点（核心价值观、语言风格、作息窗口）
+  if (isRecord(payload.profile)) {
+    if (Array.isArray(payload.profile.coreValues) && payload.profile.coreValues.length > 0) {
+      nextState.self_model.profile.coreValues = mergeUniqueStrings(
+        nextState.self_model.profile.coreValues,
+        payload.profile.coreValues,
+        8,
+      );
+    }
+    if (typeof payload.profile.speechStyle === 'string' && payload.profile.speechStyle.trim().length > 0) {
+      nextState.self_model.profile.speechStyle = payload.profile.speechStyle.trim();
+    }
+    if (isRecord(payload.profile.sleepSchedule)) {
+      const startHour = Math.round(
+        clamp(payload.profile.sleepSchedule.lateNightStartHour, 0, 23, nextState.self_model.profile.sleepSchedule.lateNightStartHour),
+      );
+      const endHour = Math.round(
+        clamp(payload.profile.sleepSchedule.lateNightEndHour, 0, 23, nextState.self_model.profile.sleepSchedule.lateNightEndHour),
+      );
+      nextState.self_model.profile.sleepSchedule = {
+        lateNightStartHour: startHour,
+        lateNightEndHour: endHour,
+      };
+    }
+  }
+
+  // 5. 雷区与安抚项
+  if (isRecord(payload.triggers)) {
+    if (Array.isArray(payload.triggers.landmines)) {
+      nextState.self_model.triggers.landmines = mergeUniqueStrings(
+        nextState.self_model.triggers.landmines,
+        payload.triggers.landmines,
+        16,
+      );
+    }
+    if (Array.isArray(payload.triggers.soothers)) {
+      nextState.self_model.triggers.soothers = mergeUniqueStrings(
+        nextState.self_model.triggers.soothers,
+        payload.triggers.soothers,
+        16,
+      );
+    }
+  }
+
+  // 6. 自我设定防打脸事实（走信念修正避免重复）
+  applyFactsBeliefRevision(nextState.self_model.facts, payload.selfFacts, nowMs);
+
+  // 7. 初始关系知识图谱边
+  if (Array.isArray(payload.graphTriples)) {
+    for (const triple of payload.graphTriples.slice(0, 12)) {
+      if (!isRecord(triple)) continue;
+      upsertEdge(nextState.graph_edges, {
+        source: typeof triple.source === 'string' ? triple.source : '',
+        relation: typeof triple.relation === 'string' ? triple.relation : '',
+        target: typeof triple.target === 'string' ? triple.target : '',
+        memoryId: null,
+        weight: clamp(triple.weight, 0, 1, 0.8),
+        exclusive: triple.exclusive === true,
+        now: nowMs,
+      });
+    }
+  }
+
+  // 8. 初始隐性/压抑心事（按内容去重）
+  if (Array.isArray(payload.initialSuppressed)) {
+    const existingSupSet = new Set(
+      nextState.suppressed_memories.map((s) => s.content.trim().toLowerCase()),
+    );
+    for (const item of payload.initialSuppressed.slice(0, 3)) {
+      if (!isRecord(item) || typeof item.content !== 'string') continue;
+      const content = item.content.trim();
+      if (content.length === 0 || existingSupSet.has(content.toLowerCase())) continue;
+      existingSupSet.add(content.toLowerCase());
+      nextState.suppressed_memories.push(
+        createSuppressedMemory(
+          {
+            content,
+            minIntimacy: clamp(item.minIntimacy, 0, 1, 0.65),
+            requiredLowInhibition: clamp(item.requiredLowInhibition, 0, 1, 0.35),
+            status: SUPPRESSED_STATUSES.SUPPRESSED,
+            createdAt: nowMs,
+            expressedAt: null,
+          },
+          { now: nowMs },
+        ),
+      );
+    }
+  }
+
+  // 9. 初始基准情绪
+  if (isRecord(payload.initialMood)) {
+    if (payload.initialMood.baselineValence !== undefined) {
+      const bv = cleanFloat(clamp(payload.initialMood.baselineValence, -1, 1, nextState.mood.baselineValence));
+      nextState.mood.baselineValence = bv;
+      if (nextState.meta.turnCount === 0) {
+        nextState.mood.valence = bv;
+      }
+    }
+    if (payload.initialMood.baselineArousal !== undefined) {
+      const ba = cleanFloat(clamp(payload.initialMood.baselineArousal, 0, 1, nextState.mood.baselineArousal));
+      nextState.mood.baselineArousal = ba;
+      if (nextState.meta.turnCount === 0) {
+        nextState.mood.arousal = ba;
+      }
+    }
+    if (payload.initialMood.baselineAnger !== undefined) {
+      const bang = cleanFloat(clamp(payload.initialMood.baselineAnger, 0, 1, nextState.mood.baselineAnger));
+      nextState.mood.baselineAnger = bang;
+      if (nextState.meta.turnCount === 0) {
+        nextState.mood.anger = bang;
+      }
+    }
+  }
+
+  // 10. 标记已自动建档
+  nextState.meta.bootstrappedAt = Math.max(nextState.meta.createdAt, nowMs);
+  nextState.meta.bootstrapSource = source;
   nextState.meta.updatedAt = Math.max(nextState.meta.createdAt, nowMs);
 
   return nextState;

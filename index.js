@@ -41,11 +41,14 @@ import {
   estimateTokenCount,
 } from './core/promptBuilder.js';
 import {
+  applyCharacterBootstrap,
   applyFastExtraction,
   applySleepConsolidation,
+  buildCharacterBootstrapPrompt,
   buildFastExtractPrompt,
   buildQuickEvalPrompt,
   buildSleepConsolidationPrompt,
+  extractLocalBootstrapProfile,
   safeParseJson,
 } from './core/consolidator.js';
 import {
@@ -61,6 +64,7 @@ import {
   saveSettings,
 } from './adapters/storageIdb.js';
 import {
+  callCharacterBootstrap,
   callDeepConsolidate,
   callEmbedding,
   callFastExtract,
@@ -70,6 +74,7 @@ import {
 } from './adapters/apiRouter.js';
 import {
   bindSTEvents,
+  getCharacterWorldBookProfile,
   getCurrentSessionIdentity,
   getRecentChatMessages,
   getSTContext,
@@ -798,12 +803,99 @@ function handleMessageReceived() {
 }
 
 /**
- * 切换角色或聊天记录时刷新活跃会话上下文并清理过期注入。
+ * 自动或手动读取当前角色卡与绑定世界书（World Info / Lorebook）中关于该角色的设定，
+ * 优先交由「通用主力 API」深度解析（未配置或断网时自动降级本地规则解析），并自动完善面板。
+ *
+ * @param {{ force?: boolean, sessionKeyOverride?: string }} [options={}]
+ * @returns {Promise<{ ok: boolean, skipped?: boolean, source?: 'llm' | 'local', message: string, state?: HumanMindState }>}
+ */
+export async function bootstrapCharacterFromWorldInfo(options = {}) {
+  try {
+    const force = options?.force === true;
+    const identity = getCurrentSessionIdentity();
+    const sessionKey =
+      typeof options?.sessionKeyOverride === 'string' && options.sessionKeyOverride.trim().length > 0
+        ? options.sessionKeyOverride.trim()
+        : runtime.activeSessionKey || (identity ? identity.sessionKey : null);
+
+    if (!sessionKey) {
+      return { ok: false, message: '当前未打开角色聊天，无法读取世界书建档' };
+    }
+
+    return await enqueueSessionTask(sessionKey, async () => {
+      const settings = await ensureSettingsLoaded();
+      const state = await getSessionState(sessionKey);
+
+      if (!force && state.meta.bootstrappedAt !== null) {
+        return { ok: true, skipped: true, message: '该会话已完成过世界书建档，已跳过重复覆写', state };
+      }
+
+      const profile = await getCharacterWorldBookProfile();
+      if (!profile || !profile.combinedText || profile.combinedText.trim().length === 0) {
+        return {
+          ok: false,
+          skipped: true,
+          message: '当前角色卡与绑定世界书中暂无可提取的角色设定',
+        };
+      }
+
+      const nowMs = getEffectiveDate(settings).getTime();
+      /** @type {'llm' | 'local'} */
+      let source = 'local';
+      /** @type {unknown} */
+      let bootstrapPayload = null;
+
+      // 优先使用另一个通用主力 API（绝不走硅基流动向量槽位）
+      const bootstrapMessages = buildCharacterBootstrapPrompt(state, profile);
+      const llmRes = await callCharacterBootstrap(settings, bootstrapMessages);
+      if (llmRes.ok && llmRes.content) {
+        const parsed = safeParseJson(llmRes.content);
+        if (parsed.ok && parsed.data && typeof parsed.data === 'object') {
+          source = 'llm';
+          bootstrapPayload = parsed.data;
+        }
+      }
+
+      // 若通用主力 API 未配置、断网或输出解析失败，无缝降级为本地结构化建档
+      if (bootstrapPayload === null) {
+        source = 'local';
+        bootstrapPayload = extractLocalBootstrapProfile(profile);
+      }
+
+      const updated = applyCharacterBootstrap(state, bootstrapPayload, { now: nowMs, source });
+      const saved = await saveSessionState(sessionKey, updated);
+
+      if (runtime.activeSessionKey === sessionKey) {
+        runtime.activeState = saved;
+      }
+      runtime.lastError = null;
+      const sourceLabel = source === 'llm' ? '通用主力 API 深度解析' : '本地规则自动解析';
+      const loreCount = profile.loreEntries.length;
+      runtime.statusMessage = `已自动从角色卡与世界书（${loreCount} 条）完善面板（${sourceLabel}，生成 ${saved.self_model.facts.length} 条设定）`;
+      notifyRuntimeListeners();
+
+      return {
+        ok: true,
+        source,
+        message: runtime.statusMessage,
+        state: saved,
+      };
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[HumanMind] bootstrapCharacterFromWorldInfo failed safely:', err);
+    return { ok: false, message: `世界书自动建档异常：${msg}` };
+  }
+}
+
+/**
+ * 切换角色或聊天记录时刷新活跃会话上下文；若检测到全新角色会话且开启自动建档，
+ * 自动后台读取角色卡与世界书设定并完善面板。
  * @returns {Promise<void>}
  */
 export async function refreshActiveSession() {
   try {
-    await ensureSettingsLoaded();
+    const settings = await ensureSettingsLoaded();
     const identity = getCurrentSessionIdentity();
     runtime.activeIdentity = identity;
     runtime.activeSessionKey = identity ? identity.sessionKey : null;
@@ -821,6 +913,24 @@ export async function refreshActiveSession() {
     runtime.lastError = null;
     runtime.statusMessage = `已切换到会话：${identity.characterName}`;
     notifyRuntimeListeners();
+
+    // 新角色首次出现：自动读取角色卡 + 世界书设定并完善面板（非阻塞后台队列执行）
+    const isFreshCharacterSession =
+      state.meta.bootstrappedAt === null &&
+      state.meta.turnCount === 0 &&
+      state.self_model.facts.length === 0;
+    if (
+      settings.behavior.enabled &&
+      settings.behavior.autoBootstrapFromWorldInfo !== false &&
+      isFreshCharacterSession
+    ) {
+      bootstrapCharacterFromWorldInfo({
+        force: false,
+        sessionKeyOverride: identity.sessionKey,
+      }).catch((err) => {
+        debugLog('新角色自动世界书建档异常（已忽略）', err);
+      });
+    }
   } catch (err) {
     console.warn('[HumanMind] refreshActiveSession failed:', err);
   }
@@ -1054,12 +1164,22 @@ export function getPersistedSessions() {
 }
 
 /**
+ * 按会话键读取指定角色的独立状态（供悬浮窗多角色进度查看面板使用）。
+ * @param {string} sessionKey
+ * @returns {Promise<HumanMindState>}
+ */
+export function getSessionStateByKey(sessionKey) {
+  return getSessionState(sessionKey);
+}
+
+/**
  * 打包给 UI 面板挂载接口的完整控制器对象。
  */
 export const humanMindController = Object.freeze({
   getRuntimeSnapshot,
   subscribeRuntime,
   runManualSleepConsolidation,
+  bootstrapCharacterFromWorldInfo,
   updateStateFromDebug,
   reloadSettings,
   saveAndReloadSettings,
@@ -1071,6 +1191,7 @@ export const humanMindController = Object.freeze({
   importFullDatabaseBackup,
   testApiSlot,
   getPersistedSessions,
+  getSessionStateByKey,
   getEffectiveDate,
 });
 

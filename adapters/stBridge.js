@@ -489,3 +489,294 @@ export function getSTExtensionSettingsContainer() {
     return null;
   }
 }
+
+/* ============================================================================
+ * 角色卡与世界书（World Info / Lorebook）安全读取器
+ * ============================================================================ */
+
+/**
+ * 将角色内置 character_book 或外部世界书的 entries（数组或键值对象）统一归一化为条目数组。
+ * @param {unknown} rawEntries
+ * @param {'character_book' | 'world_info'} source
+ * @returns {Array<{ title: string, keys: string[], content: string, constant: boolean, order: number, source: 'character_book' | 'world_info' }>}
+ */
+function normalizeRawLoreEntries(rawEntries, source) {
+  const list = Array.isArray(rawEntries)
+    ? rawEntries
+    : rawEntries && typeof rawEntries === 'object'
+      ? Object.values(rawEntries)
+      : [];
+
+  /** @type {Array<{ title: string, keys: string[], content: string, constant: boolean, order: number, source: 'character_book' | 'world_info' }>} */
+  const result = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    // 跳过被禁用的世界书条目
+    if (item.disable === true || item.disabled === true || item.enabled === false) {
+      continue;
+    }
+    const content = toNonEmptyString(item.content);
+    if (content.length === 0) continue;
+
+    const rawKeys = []
+      .concat(Array.isArray(item.keys) ? item.keys : [])
+      .concat(Array.isArray(item.key) ? item.key : [])
+      .concat(Array.isArray(item.keysecondary) ? item.keysecondary : []);
+    const keys = rawKeys
+      .map((k) => toNonEmptyString(k))
+      .filter((k) => k.length > 0);
+    const title =
+      toNonEmptyString(item.comment) ||
+      toNonEmptyString(item.name) ||
+      keys[0] ||
+      '未命名设定';
+    const order =
+      typeof item.order === 'number' && Number.isFinite(item.order)
+        ? item.order
+        : typeof item.insertion_order === 'number' && Number.isFinite(item.insertion_order)
+          ? item.insertion_order
+          : 100;
+
+    result.push({
+      title,
+      keys,
+      content,
+      constant: item.constant === true,
+      order,
+      source,
+    });
+  }
+  return result;
+}
+
+/**
+ * 通过 SillyTavern 上下文或后端接口安全加载指定名称的世界书（永不抛出未捕获异常）。
+ * @param {string} worldName
+ * @param {Record<string, any> | null} ctx
+ * @returns {Promise<Record<string, any> | null>}
+ */
+async function safeLoadWorldInfoByName(worldName, ctx) {
+  if (!worldName) return null;
+
+  try {
+    // 路径 1：SillyTavern 上下文暴露的 loadWorldInfo
+    if (ctx && typeof ctx.loadWorldInfo === 'function') {
+      const data = await ctx.loadWorldInfo(worldName);
+      if (data && typeof data === 'object') return data;
+    }
+
+    // 路径 2：全局 loadWorldInfo
+    if (typeof globalThis !== 'undefined' && typeof globalThis.loadWorldInfo === 'function') {
+      const data = await globalThis.loadWorldInfo(worldName);
+      if (data && typeof data === 'object') return data;
+    }
+
+    // 路径 3：内存中已缓存的 worldInfo / world_info 对象
+    const cached =
+      (ctx && ctx.worldInfo && ctx.worldInfo[worldName]) ||
+      (ctx && ctx.world_info && ctx.world_info[worldName]) ||
+      (typeof globalThis !== 'undefined' &&
+        globalThis.world_info &&
+        globalThis.world_info[worldName]);
+    if (cached && typeof cached === 'object') {
+      return cached;
+    }
+
+    // 路径 4：在真实浏览器酒馆环境中回退请求同源 /api/worldinfo/get（带 3 秒短超时）
+    if (
+      typeof window !== 'undefined' &&
+      typeof fetch === 'function' &&
+      ctx &&
+      typeof ctx.getRequestHeaders === 'function'
+    ) {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+      try {
+        const headers = ctx.getRequestHeaders();
+        const res = await fetch('/api/worldinfo/get', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(headers || {}) },
+          body: JSON.stringify({ name: worldName }),
+          signal: controller ? controller.signal : undefined,
+        });
+        if (res.ok) {
+          const parsed = await res.json();
+          if (parsed && typeof parsed === 'object') return parsed;
+        }
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+    }
+  } catch {
+    // 忽略单个世界书加载失败，绝不阻塞主流程
+  }
+  return null;
+}
+
+/**
+ * 判断一条外部世界书条目是否与当前角色相关。
+ * @param {{ title: string, keys: string[], content: string, constant: boolean }} entry
+ * @param {string} charName
+ * @returns {boolean}
+ */
+function isLoreEntryRelevantToCharacter(entry, charName) {
+  if (entry.constant) return true;
+  if (!charName) return true;
+  const lowerChar = charName.toLowerCase();
+  const hay = `${entry.title} ${entry.keys.join(' ')} ${entry.content}`.toLowerCase();
+  if (hay.includes(lowerChar)) return true;
+
+  // 若角色名含空格或中点（如 "林夏 · 侦探" / "Alice Lin"），任一有效词段命中即视为相关
+  const tokens = lowerChar
+    .split(/[\s·•_\-/()（）]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+  return tokens.some((tok) => hay.includes(tok));
+}
+
+/**
+ * 从 SillyTavern 上下文中安全解析当前活跃角色对象（兼容数字下标与字符串 avatar 索引）。
+ * @param {Record<string, any> | null} ctx
+ * @returns {Record<string, any> | null}
+ */
+function resolveActiveCharacter(ctx) {
+  if (!ctx || !Array.isArray(ctx.characters)) {
+    return null;
+  }
+  const rawId = ctx.characterId;
+  if (rawId === undefined || rawId === null || String(rawId).trim() === '' || String(rawId) === '-1') {
+    return null;
+  }
+  const numericIdx = Number(rawId);
+  if (Number.isInteger(numericIdx) && numericIdx >= 0 && numericIdx < ctx.characters.length) {
+    const byIndex = ctx.characters[numericIdx];
+    if (byIndex && typeof byIndex === 'object') {
+      return byIndex;
+    }
+  }
+  const idStr = String(rawId).trim();
+  const byAvatar = ctx.characters.find(
+    (c) => c && typeof c === 'object' && (c.avatar === idStr || c.name === idStr),
+  );
+  return byAvatar || null;
+}
+
+/**
+ * 读取当前活跃角色的角色卡信息与关联世界书（内置 character_book + 外部绑定 World Info）中关于该角色的设定。
+ *
+ * @param {Record<string, any> | null} [contextOverride]
+ * @returns {Promise<{
+ *   characterId: string,
+ *   characterName: string,
+ *   description: string,
+ *   personality: string,
+ *   scenario: string,
+ *   worldNames: string[],
+ *   loreEntries: Array<{ title: string, keys: string[], content: string, source: 'character_book' | 'world_info' }>,
+ *   combinedText: string,
+ * } | null>}
+ */
+export async function getCharacterWorldBookProfile(contextOverride) {
+  try {
+    const ctx =
+      contextOverride && typeof contextOverride === 'object' ? contextOverride : getSTContext();
+    const identity = getCurrentSessionIdentity(ctx);
+    if (!ctx || !identity) {
+      return null;
+    }
+
+    const activeChar = resolveActiveCharacter(ctx);
+    const dataBlock = activeChar && typeof activeChar.data === 'object' ? activeChar.data : {};
+
+    const characterName =
+      toNonEmptyString(activeChar?.name) ||
+      toNonEmptyString(dataBlock?.name) ||
+      identity.characterName;
+    const description =
+      toNonEmptyString(activeChar?.description) || toNonEmptyString(dataBlock?.description);
+    const personality =
+      toNonEmptyString(activeChar?.personality) || toNonEmptyString(dataBlock?.personality);
+    const scenario =
+      toNonEmptyString(activeChar?.scenario) || toNonEmptyString(dataBlock?.scenario);
+
+    /** @type {Array<{ title: string, keys: string[], content: string, constant: boolean, order: number, source: 'character_book' | 'world_info' }>} */
+    const collected = [];
+
+    // 1. V2 角色卡内置 character_book（天然属于该角色）
+    const embeddedBook = dataBlock?.character_book || activeChar?.character_book;
+    if (embeddedBook && typeof embeddedBook === 'object') {
+      collected.push(...normalizeRawLoreEntries(embeddedBook.entries, 'character_book'));
+    }
+
+    // 2. 收集角色绑定的外部世界书名称（角色主世界书 + 附加世界书 + 当前聊天世界书）
+    /** @type {Set<string>} */
+    const worldNameSet = new Set();
+    const primaryWorld = toNonEmptyString(dataBlock?.extensions?.world);
+    if (primaryWorld) worldNameSet.add(primaryWorld);
+    if (Array.isArray(dataBlock?.extensions?.extra_worlds)) {
+      for (const w of dataBlock.extensions.extra_worlds) {
+        const cleaned = toNonEmptyString(w);
+        if (cleaned) worldNameSet.add(cleaned);
+      }
+    }
+    const chatWorld =
+      toNonEmptyString(ctx.chatMetadata?.world_info) ||
+      toNonEmptyString(ctx.chat_metadata?.world_info);
+    if (chatWorld) worldNameSet.add(chatWorld);
+
+    const worldNames = [...worldNameSet];
+    for (const worldName of worldNames) {
+      const worldData = await safeLoadWorldInfoByName(worldName, ctx);
+      if (!worldData || !worldData.entries) continue;
+      const entries = normalizeRawLoreEntries(worldData.entries, 'world_info');
+      const matched = entries.filter((e) => isLoreEntryRelevantToCharacter(e, characterName));
+      // 若该世界书较小（<= 12 条）且没有按角色名命中，保留全部启用条目作为角色背景
+      const chosen = matched.length > 0 ? matched : entries.length <= 12 ? entries : [];
+      collected.push(...chosen);
+    }
+
+    // 按优先级排序并按正文去重
+    collected.sort((a, b) => a.order - b.order);
+    const seenContent = new Set();
+    const loreEntries = [];
+    for (const item of collected) {
+      const sig = `${item.title}::${item.content.slice(0, 80)}`;
+      if (seenContent.has(sig)) continue;
+      seenContent.add(sig);
+      loreEntries.push({
+        title: item.title,
+        keys: item.keys,
+        content: item.content,
+        source: item.source,
+      });
+    }
+
+    // 拼接紧凑文本供建档引擎消费（上限 5500 字防止撑爆小模型）
+    const parts = [];
+    if (description) parts.push(`【角色描述】\n${description}`);
+    if (personality) parts.push(`【角色性格】\n${personality}`);
+    if (scenario) parts.push(`【初始场景】\n${scenario}`);
+    if (loreEntries.length > 0) {
+      const loreLines = loreEntries.map(
+        (e) => `- [${e.title}]（关键词：${e.keys.join('、') || '常驻'}）：${e.content}`,
+      );
+      parts.push(`【世界书相关设定】\n${loreLines.join('\n')}`);
+    }
+
+    const combinedText = parts.join('\n\n').slice(0, 5500);
+
+    return {
+      characterId: identity.characterId,
+      characterName,
+      description,
+      personality,
+      scenario,
+      worldNames,
+      loreEntries,
+      combinedText,
+    };
+  } catch (err) {
+    console.warn('[HumanMind] getCharacterWorldBookProfile failed safely:', err);
+    return null;
+  }
+}

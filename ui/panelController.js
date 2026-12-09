@@ -33,7 +33,10 @@ import { computeMemoryStrength } from '../core/decayEngine.js';
 import { upsertEdge } from '../core/graphStore.js';
 import { deriveRelationshipStage } from '../core/consolidator.js';
 import { estimateTokenCount } from '../core/promptBuilder.js';
-import { createSiliconFlowPreset } from '../adapters/apiRouter.js';
+import {
+  applyGeneralBackendPreset,
+  applySiliconFlowVectorPreset,
+} from '../adapters/apiRouter.js';
 import { getSTExtensionSettingsContainer } from '../adapters/stBridge.js';
 
 const SLOT_ORDER = Object.freeze([
@@ -129,6 +132,7 @@ function buildSimulatedTimestampForHour(hour, baseMs = null) {
  * @property {() => Record<string, any>} getRuntimeSnapshot
  * @property {(listener: (snapshot: Record<string, any>) => void) => () => void} subscribeRuntime
  * @property {() => Promise<{ ok: boolean, message: string, state?: import('../core/schema.js').HumanMindState }>} runManualSleepConsolidation
+ * @property {(options?: { force?: boolean }) => Promise<{ ok: boolean, skipped?: boolean, source?: 'llm' | 'local', message: string, state?: import('../core/schema.js').HumanMindState }>} bootstrapCharacterFromWorldInfo
  * @property {(mutator: (draft: import('../core/schema.js').HumanMindState) => import('../core/schema.js').HumanMindState | void) => Promise<{ ok: boolean, state?: import('../core/schema.js').HumanMindState, error?: string }>} updateStateFromDebug
  * @property {() => Promise<import('../core/schema.js').HumanMindSettings>} reloadSettings
  * @property {(nextSettings: unknown) => Promise<import('../core/schema.js').HumanMindSettings>} saveAndReloadSettings
@@ -138,6 +142,8 @@ function buildSimulatedTimestampForHour(hour, baseMs = null) {
  * @property {() => Promise<{ ok: boolean, json?: string, error?: string }>} exportFullDatabaseBackup
  * @property {(jsonString: string) => Promise<{ ok: boolean, importedSessionCount?: number, error?: string }>} importFullDatabaseBackup
  * @property {(slotName: import('../core/schema.js').RoutingSlotName, settingsOverride?: unknown) => Promise<{ ok: boolean, latencyMs: number, message: string }>} testApiSlot
+ * @property {() => Promise<Array<Record<string, any>>>} getPersistedSessions
+ * @property {(sessionKey: string) => Promise<import('../core/schema.js').HumanMindState>} getSessionStateByKey
  * @property {(settings?: import('../core/schema.js').HumanMindSettings) => Date} getEffectiveDate
  */
 
@@ -315,6 +321,7 @@ export async function mountHumanMindPanel(controller) {
     sliderIntimacy: $id('hm-slider-intimacy'),
     valIntimacy: $id('hm-val-intimacy'),
     btnSimEncourage: $id('hm-btn-sim-encourage'),
+    btnBootstrapWorldInfo: $id('hm-btn-bootstrap-worldinfo'),
 
     selfWarmth: $id('hm-self-warmth'),
     selfWarmthVal: $id('hm-self-warmth-val'),
@@ -412,10 +419,12 @@ export async function mountHumanMindPanel(controller) {
     behaviorIdleMins: $id('hm-behavior-idle-mins'),
     behaviorAutoExtract: $id('hm-behavior-auto-extract'),
     behaviorAutoConsolidate: $id('hm-behavior-auto-consolidate'),
+    behaviorAutoBootstrap: $id('hm-behavior-auto-bootstrap'),
     behaviorDebugLog: $id('hm-behavior-debug-log'),
 
     providersList: $id('hm-providers-list'),
     btnAddSiliconFlow: $id('hm-btn-add-siliconflow'),
+    btnAddGeneralApi: $id('hm-btn-add-general-api'),
     btnNewProvider: $id('hm-btn-new-provider'),
     providerEditor: $id('hm-provider-editor'),
     provId: $id('hm-prov-id'),
@@ -1082,6 +1091,7 @@ export async function mountHumanMindPanel(controller) {
     }
     dom.behaviorAutoExtract.checked = settings.behavior.autoExtractOnMessage;
     dom.behaviorAutoConsolidate.checked = settings.behavior.autoConsolidateOnIdle;
+    dom.behaviorAutoBootstrap.checked = settings.behavior.autoBootstrapFromWorldInfo !== false;
     dom.behaviorDebugLog.checked = settings.behavior.debugLogging;
 
     // 渲染渠道池列表
@@ -1306,6 +1316,7 @@ export async function mountHumanMindPanel(controller) {
     next.behavior.idleConsolidationMinutes = Number(dom.behaviorIdleMins.value) || 30;
     next.behavior.autoExtractOnMessage = Boolean(dom.behaviorAutoExtract.checked);
     next.behavior.autoConsolidateOnIdle = Boolean(dom.behaviorAutoConsolidate.checked);
+    next.behavior.autoBootstrapFromWorldInfo = Boolean(dom.behaviorAutoBootstrap.checked);
     next.behavior.debugLogging = Boolean(dom.behaviorDebugLog.checked);
 
     next.defaultTextBackend = {
@@ -1443,6 +1454,20 @@ export async function mountHumanMindPanel(controller) {
         { currentDate: effectiveDate },
       );
     });
+  });
+
+  // 一键从角色卡与绑定世界书重新读取设定并自动完善面板
+  dom.btnBootstrapWorldInfo.addEventListener('click', async () => {
+    dom.btnBootstrapWorldInfo.disabled = true;
+    dom.statusBar.textContent = '正在读取角色卡与世界书设定并完善面板…';
+    dom.statusBar.classList.remove('hm-status-error');
+    try {
+      const res = await controller.bootstrapCharacterFromWorldInfo({ force: true });
+      dom.statusBar.textContent = res.message;
+      dom.statusBar.classList.toggle('hm-status-error', !res.ok);
+    } finally {
+      dom.btnBootstrapWorldInfo.disabled = false;
+    }
   });
 
   // Tab 1：双向 6 维正交人格与意图滑块
@@ -1867,6 +1892,7 @@ export async function mountHumanMindPanel(controller) {
     dom.behaviorIdleMins,
     dom.behaviorAutoExtract,
     dom.behaviorAutoConsolidate,
+    dom.behaviorAutoBootstrap,
     dom.behaviorDebugLog,
     dom.defaultTextProvider,
     dom.defaultTextModel,
@@ -1874,20 +1900,23 @@ export async function mountHumanMindPanel(controller) {
     inputEl.addEventListener('change', () => persistSettingsFromForm());
   }
 
-  // Tab 3：一键添加硅基流动预设 & 自定义渠道 CRUD
+  // Tab 3：一键配置硅基流动（专职向量/精排） & 一键配置通用主力 API（专职其他所有任务）
   dom.btnAddSiliconFlow.addEventListener('click', async () => {
-    const next = normalizeSettings(currentSnapshot.settings);
-    const existingSf = next.providers.find(
-      (p) => p.baseUrl === 'https://api.siliconflow.cn/v1',
-    );
-    if (existingSf) {
-      openProviderEditor(existingSf);
-      return;
-    }
-    const preset = createSiliconFlowPreset();
-    next.providers.push(preset);
+    const { settings: next, provider } = applySiliconFlowVectorPreset(currentSnapshot.settings);
     await controller.saveAndReloadSettings(next);
-    openProviderEditor(preset);
+    openProviderEditor(provider);
+    dom.statusBar.textContent =
+      '已将硅基流动自动绑定为向量（BAAI/bge-m3）与精排（BAAI/bge-reranker-v2-m3）专用渠道，请填入 API Key 后保存';
+    dom.statusBar.classList.remove('hm-status-error');
+  });
+
+  dom.btnAddGeneralApi.addEventListener('click', async () => {
+    const { settings: next, provider } = applyGeneralBackendPreset(currentSnapshot.settings);
+    await controller.saveAndReloadSettings(next);
+    openProviderEditor(provider);
+    dom.statusBar.textContent =
+      '已将「通用主力 API」设为全局默认后台文本 API（负责快速评估、记忆抽取、睡眠巩固与世界书建档），请填入 Base URL 与 API Key 后保存';
+    dom.statusBar.classList.remove('hm-status-error');
   });
 
   dom.btnNewProvider.addEventListener('click', () => openProviderEditor(null));
@@ -1986,5 +2015,316 @@ export async function mountHumanMindPanel(controller) {
   });
   renderAll(controller.getRuntimeSnapshot());
 
+  // 挂载全局悬浮窗按钮与一角色一面板进度浮窗（独立挂在 body，随时查看每个角色进度）
+  mountFloatingProgressWidget(controller);
+
   return true;
+}
+
+/**
+ * 挂载全局悬浮窗按钮与「一角色一独立面板」进度查看浮窗。
+ * 挂在 `document.body` 上，即使酒馆侧边「扩展设置」抽屉折叠，也能一键随时切换查看任意角色的独立进度。
+ *
+ * @param {HumanMindPanelController} controller
+ */
+export function mountFloatingProgressWidget(controller) {
+  if (typeof document === 'undefined' || !document.body || !controller) {
+    return;
+  }
+  if (document.querySelector('.hm-float-root')) {
+    return;
+  }
+
+  const floatRoot = el('div', 'hm-float-root');
+  const fabBtn = el('button', 'hm-float-fab');
+  fabBtn.type = 'button';
+  fabBtn.setAttribute('aria-label', '打开 HumanMind 角色进度悬浮窗');
+
+  const fabDot = el('span', 'hm-float-dot');
+  const fabLabel = el('span', '', 'HumanMind 角色进度');
+  fabBtn.appendChild(fabDot);
+  fabBtn.appendChild(fabLabel);
+
+  const drawer = el('div', 'hm-float-drawer hm-hidden');
+  drawer.setAttribute('role', 'dialog');
+  drawer.setAttribute('aria-label', 'HumanMind 角色独立进度面板');
+
+  const header = el('div', 'hm-float-header');
+  header.appendChild(el('span', 'hm-float-title', '角色独立进度面板'));
+  const closeBtn = el('button', 'hm-float-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', '关闭悬浮窗');
+  header.appendChild(closeBtn);
+  drawer.appendChild(header);
+
+  const selectorWrap = el('div', 'hm-field');
+  selectorWrap.appendChild(el('label', 'hm-muted', '切换查看角色独立面板（每角色/会话严格隔离）'));
+  const sessionSelect = /** @type {HTMLSelectElement} */ (el('select', 'hm-select'));
+  selectorWrap.appendChild(sessionSelect);
+  drawer.appendChild(selectorWrap);
+
+  const bodyContainer = el('div', 'hm-gauges');
+  drawer.appendChild(bodyContainer);
+
+  const actionRow = el('div', 'hm-btn-row');
+  const btnBackCurrent = el('button', 'hm-btn hm-btn-secondary hm-btn-sm', '切回当前角色');
+  btnBackCurrent.type = 'button';
+  const btnSyncWorld = el('button', 'hm-btn hm-btn-accent hm-btn-sm', '读取世界书完善');
+  btnSyncWorld.type = 'button';
+  const btnOpenFull = el('button', 'hm-btn hm-btn-secondary hm-btn-sm', '完整面板');
+  btnOpenFull.type = 'button';
+  actionRow.appendChild(btnBackCurrent);
+  actionRow.appendChild(btnSyncWorld);
+  actionRow.appendChild(btnOpenFull);
+  drawer.appendChild(actionRow);
+
+  const floatStatus = el('div', 'hm-muted', '');
+  drawer.appendChild(floatStatus);
+
+  floatRoot.appendChild(drawer);
+  floatRoot.appendChild(fabBtn);
+  document.body.appendChild(floatRoot);
+
+  let isOpen = false;
+  /** @type {string | null} */
+  let inspectedSessionKey = null;
+
+  /**
+   * 渲染进度条辅助函数。
+   * @param {string} label
+   * @param {string} valText
+   * @param {number} pct
+   * @param {string} fillCls
+   */
+  const makeMiniGauge = (label, valText, pct, fillCls) => {
+    const item = el('div', 'hm-gauge-item');
+    const head = el('div', 'hm-gauge-head');
+    head.appendChild(el('span', '', label));
+    head.appendChild(el('span', 'hm-mono', valText));
+    const meter = el('div', 'hm-meter');
+    const fill = el('div', `hm-meter-fill ${fillCls}`);
+    fill.style.width = `${Math.round(clamp(pct, 0, 100, 0))}%`;
+    meter.appendChild(fill);
+    item.appendChild(head);
+    item.appendChild(meter);
+    return item;
+  };
+
+  const renderFloatingBody = async () => {
+    const snap = controller.getRuntimeSnapshot();
+    const settings = normalizeSettings(snap.settings);
+    const effectiveDate = controller.getEffectiveDate(settings);
+
+    // 1. 刷新悬浮按钮胶囊（始终跟随当前活跃聊天角色）
+    if (snap.activeIdentity && snap.activeState) {
+      const activeInhib = calculateInhibitionThreshold(snap.activeState, effectiveDate);
+      const stageLabel = STAGE_LABELS[snap.activeState.relationship.stage] || snap.activeState.relationship.stage;
+      fabLabel.textContent = `${snap.activeIdentity.characterName} · ${stageLabel} ${fmt2(snap.activeState.relationship.intimacy)}`;
+      fabDot.classList.toggle('hm-float-dot-low', activeInhib.inhibitionThreshold <= 0.35);
+    } else {
+      fabLabel.textContent = 'HumanMind 角色进度';
+      fabDot.classList.remove('hm-float-dot-low');
+    }
+
+    if (!isOpen) {
+      return;
+    }
+
+    // 2. 刷新所有已持久化角色会话下拉列表
+    const sessions =
+      typeof controller.getPersistedSessions === 'function'
+        ? await controller.getPersistedSessions()
+        : [];
+    clearChildren(sessionSelect);
+
+    const activeKey = snap.activeSessionKey || null;
+    const keySet = new Set();
+    if (activeKey) {
+      const opt = document.createElement('option');
+      opt.value = activeKey;
+      const stageTxt = snap.activeState
+        ? STAGE_LABELS[snap.activeState.relationship.stage] || snap.activeState.relationship.stage
+        : '陌生期';
+      const intim = snap.activeState ? fmt2(snap.activeState.relationship.intimacy) : '0.00';
+      opt.textContent = `[当前] ${snap.activeIdentity?.characterName || activeKey} · ${stageTxt} (${intim})`;
+      sessionSelect.appendChild(opt);
+      keySet.add(activeKey);
+    }
+    for (const s of sessions) {
+      if (!s || typeof s.sessionKey !== 'string' || keySet.has(s.sessionKey)) continue;
+      keySet.add(s.sessionKey);
+      const opt = document.createElement('option');
+      opt.value = s.sessionKey;
+      const stg = STAGE_LABELS[s.stage] || s.stage || '陌生期';
+      opt.textContent = `${s.characterId} (${s.chatId}) · ${stg} (${fmt2(s.intimacy)}) · 记忆 ${s.memoryCount}`;
+      sessionSelect.appendChild(opt);
+    }
+
+    if (sessionSelect.options.length === 0) {
+      const emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.textContent = '暂无角色记录（打开角色聊天后自动生成）';
+      sessionSelect.appendChild(emptyOpt);
+    }
+
+    if (!inspectedSessionKey || !keySet.has(inspectedSessionKey)) {
+      inspectedSessionKey = activeKey || (sessions[0] ? sessions[0].sessionKey : null);
+    }
+    if (inspectedSessionKey) {
+      sessionSelect.value = inspectedSessionKey;
+    }
+
+    // 3. 加载目标角色的独立状态并渲染
+    clearChildren(bodyContainer);
+    let targetState = null;
+    if (inspectedSessionKey && inspectedSessionKey === activeKey && snap.activeState) {
+      targetState = normalizeState(snap.activeState);
+    } else if (inspectedSessionKey && typeof controller.getSessionStateByKey === 'function') {
+      targetState = normalizeState(await controller.getSessionStateByKey(inspectedSessionKey));
+    }
+
+    btnSyncWorld.disabled = !activeKey || inspectedSessionKey !== activeKey;
+
+    if (!targetState) {
+      bodyContainer.appendChild(el('div', 'hm-muted', '打开任意角色聊天后，此处将展示该角色专属的情绪、防线与记忆进度。'));
+      return;
+    }
+
+    const evalRes = evaluateSuppressedMemories(targetState, effectiveDate);
+    const stageText = STAGE_LABELS[targetState.relationship.stage] || targetState.relationship.stage;
+
+    bodyContainer.appendChild(
+      makeMiniGauge(
+        `关系阶段：${stageText}`,
+        fmt2(targetState.relationship.intimacy),
+        targetState.relationship.intimacy * 100,
+        'hm-fill-intimacy',
+      ),
+    );
+    bodyContainer.appendChild(
+      makeMiniGauge(
+        `表达抑制阈值（${evalRes.breakdown.isLateNight ? '深夜低防线' : '白天防线'}）`,
+        fmt2(evalRes.inhibitionThreshold),
+        evalRes.inhibitionThreshold * 100,
+        'hm-fill-inhibition',
+      ),
+    );
+    bodyContainer.appendChild(
+      makeMiniGauge(
+        '愉悦度 Valence',
+        fmt2(targetState.mood.valence),
+        ((targetState.mood.valence + 1) / 2) * 100,
+        'hm-fill-valence',
+      ),
+    );
+    bodyContainer.appendChild(
+      makeMiniGauge(
+        '怒气 Anger / 脆弱 Vulnerability',
+        `${fmt2(targetState.mood.anger)} / ${fmt2(targetState.mood.vulnerability)}`,
+        Math.max(targetState.mood.anger, targetState.mood.vulnerability) * 100,
+        'hm-fill-anger',
+      ),
+    );
+
+    // 6 维性格胶囊
+    const traits = targetState.self_model.traits;
+    const pills = el('div', 'hm-float-pills');
+    for (const [name, val] of [
+      ['温暖', traits.warmth],
+      ['易怒', traits.reactivity],
+      ['主导', traits.dominance],
+      ['防备', traits.guard],
+      ['共情', traits.empathy],
+      ['外露', traits.expressiveness],
+    ]) {
+      pills.appendChild(el('span', 'hm-float-pill', `${name} ${fmt2(val)}`));
+    }
+    bodyContainer.appendChild(pills);
+
+    // 核心统计格
+    const statsGrid = el('div', 'hm-float-stats-grid');
+    const activeSelfFacts = targetState.self_model.facts.filter((f) => f.status === FACT_STATUSES.ACTIVE).length;
+    const activeUserFacts = targetState.user_model.facts.filter((f) => f.status === FACT_STATUSES.ACTIVE).length;
+    statsGrid.appendChild(el('div', 'hm-float-stat-box', `防打脸设定：${activeSelfFacts} 条 ｜ 对方事实：${activeUserFacts} 条`));
+    statsGrid.appendChild(el('div', 'hm-float-stat-box', `情景记忆：${targetState.episodic_memories.length} 条 ｜ 图谱：${targetState.graph_edges.length} 边`));
+    statsGrid.appendChild(el('div', 'hm-float-stat-box', `压抑心事：解锁 ${evalRes.unlocked.length} / 锁闭 ${evalRes.stillLocked.length}`));
+    const sched = targetState.self_model.profile.sleepSchedule;
+    statsGrid.appendChild(
+      el(
+        'div',
+        'hm-float-stat-box',
+        `深夜窗口：${String(sched.lateNightStartHour).padStart(2, '0')}:00-${String(sched.lateNightEndHour).padStart(2, '0')}:00`,
+      ),
+    );
+    bodyContainer.appendChild(statsGrid);
+
+    if (targetState.self_model.profile.speechStyle) {
+      bodyContainer.appendChild(
+        el('div', 'hm-muted', `语言风格：${targetState.self_model.profile.speechStyle}`),
+      );
+    }
+    if (targetState.self_model.mirrorCognition.perceivedSelfByUser) {
+      bodyContainer.appendChild(
+        el('div', 'hm-muted', `二阶认知：${targetState.self_model.mirrorCognition.perceivedSelfByUser}`),
+      );
+    }
+  };
+
+  fabBtn.addEventListener('click', () => {
+    isOpen = !isOpen;
+    drawer.classList.toggle('hm-hidden', !isOpen);
+    if (isOpen) {
+      inspectedSessionKey = controller.getRuntimeSnapshot().activeSessionKey || inspectedSessionKey;
+      renderFloatingBody();
+    }
+  });
+
+  closeBtn.addEventListener('click', () => {
+    isOpen = false;
+    drawer.classList.add('hm-hidden');
+  });
+
+  sessionSelect.addEventListener('change', () => {
+    inspectedSessionKey = sessionSelect.value || null;
+    renderFloatingBody();
+  });
+
+  btnBackCurrent.addEventListener('click', () => {
+    inspectedSessionKey = controller.getRuntimeSnapshot().activeSessionKey || null;
+    renderFloatingBody();
+  });
+
+  btnSyncWorld.addEventListener('click', async () => {
+    btnSyncWorld.disabled = true;
+    floatStatus.textContent = '正在读取角色卡与世界书设定…';
+    try {
+      const res = await controller.bootstrapCharacterFromWorldInfo({ force: true });
+      floatStatus.textContent = res.message;
+      await renderFloatingBody();
+    } finally {
+      btnSyncWorld.disabled = false;
+    }
+  });
+
+  btnOpenFull.addEventListener('click', () => {
+    const fullRoot = document.getElementById('humanmind-root');
+    if (fullRoot) {
+      const content = fullRoot.querySelector('.inline-drawer-content');
+      if (content) {
+        content.classList.remove('hm-hidden');
+      }
+      if (typeof fullRoot.scrollIntoView === 'function') {
+        fullRoot.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      isOpen = false;
+      drawer.classList.add('hm-hidden');
+    } else {
+      floatStatus.textContent = '请在酒馆右侧「扩展设置」中展开 HumanMind 完整面板';
+    }
+  });
+
+  controller.subscribeRuntime(() => {
+    renderFloatingBody();
+  });
+  renderFloatingBody();
 }

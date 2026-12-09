@@ -1213,11 +1213,17 @@ function normalizeMeta(raw, now) {
   const rawConsolidatedAt = normalizeNullableTimestamp(src.lastConsolidatedAt);
   const lastConsolidatedAt =
     rawConsolidatedAt !== null ? Math.max(createdAt, rawConsolidatedAt) : null;
+  const rawBootstrappedAt = normalizeNullableTimestamp(src.bootstrappedAt);
+  const bootstrappedAt =
+    rawBootstrappedAt !== null ? Math.max(createdAt, rawBootstrappedAt) : null;
+  const bootstrapSource = normalizeString(src.bootstrapSource, '');
 
   return {
     createdAt,
     updatedAt,
     lastConsolidatedAt,
+    bootstrappedAt,
+    bootstrapSource,
     turnCount: normalizeNonNegativeInt(src.turnCount, 0),
   };
 }
@@ -1417,6 +1423,7 @@ function normalizeBehavior(raw) {
     simulatedTimeMs: normalizeNullableTimestamp(src.simulatedTimeMs),
     autoExtractOnMessage: normalizeBoolean(src.autoExtractOnMessage, true),
     autoConsolidateOnIdle: normalizeBoolean(src.autoConsolidateOnIdle, true),
+    autoBootstrapFromWorldInfo: normalizeBoolean(src.autoBootstrapFromWorldInfo, true),
     maxRetrievedMemories: clampInt(
       src.maxRetrievedMemories,
       FIELD_BOUNDS.maxRetrievedMemories.min,

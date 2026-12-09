@@ -131,12 +131,108 @@ export function createSiliconFlowPreset(overrides = {}) {
   const safeOverrides = isPlainObject(overrides) ? overrides : {};
   return createProvider({
     id: 'provider_siliconflow',
-    name: '硅基流动 (SiliconFlow)',
+    name: '硅基流动 (SiliconFlow · 向量/精排专用)',
     baseUrl: 'https://api.siliconflow.cn/v1',
     apiKey: '',
     extraHeaders: {},
     ...safeOverrides,
   });
+}
+
+/**
+ * 创建「通用主力 API」快捷渠道预设（专职除向量/精排之外的所有任务：
+ * 快速情绪评估、每轮异步抽取、睡眠深度巩固、新角色世界书自动建档）。
+ *
+ * @param {Partial<ApiProvider>} [overrides]
+ * @returns {ApiProvider}
+ */
+export function createGeneralBackendPreset(overrides = {}) {
+  const safeOverrides = isPlainObject(overrides) ? overrides : {};
+  return createProvider({
+    id: 'provider_general_llm',
+    name: '通用主力 API（记忆/情绪/建档）',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: '',
+    extraHeaders: {},
+    ...safeOverrides,
+  });
+}
+
+/**
+ * 一键将硅基流动配置为向量（Embedding）与精排（Reranker）专用渠道，
+ * 不覆盖其他文本推理槽位（纯函数，返回新 settings 与对应 provider）。
+ *
+ * @param {unknown} rawSettings
+ * @param {Partial<ApiProvider>} [providerOverrides]
+ * @returns {{ settings: HumanMindSettings, provider: ApiProvider }}
+ */
+export function applySiliconFlowVectorPreset(rawSettings, providerOverrides = {}) {
+  const next = normalizeSettings(rawSettings);
+  let sf = next.providers.find(
+    (p) =>
+      p.id === 'provider_siliconflow' ||
+      p.baseUrl.toLowerCase().includes('siliconflow.cn'),
+  );
+  if (!sf) {
+    sf = createSiliconFlowPreset(providerOverrides);
+    next.providers.push(sf);
+  }
+
+  // 自动将硅基流动绑定到 Embedding 与 Reranker 槽位并预填推荐模型
+  if (!next.routing.embedding.providerId) {
+    next.routing.embedding.providerId = sf.id;
+  }
+  if (!next.routing.embedding.model) {
+    next.routing.embedding.model = 'BAAI/bge-m3';
+  }
+  if (!next.routing.reranker.providerId) {
+    next.routing.reranker.providerId = sf.id;
+  }
+  if (!next.routing.reranker.model) {
+    next.routing.reranker.model = 'BAAI/bge-reranker-v2-m3';
+  }
+
+  return { settings: normalizeSettings(next), provider: sf };
+}
+
+/**
+ * 一键将「另一个通用主力 API」配置为全局默认后台文本后端，
+ * 负责快速情绪评估、每轮记忆抽取、睡眠深度巩固与新角色世界书建档（纯函数）。
+ *
+ * @param {unknown} rawSettings
+ * @param {{ provider?: Partial<ApiProvider>, defaultModel?: string }} [options]
+ * @returns {{ settings: HumanMindSettings, provider: ApiProvider }}
+ */
+export function applyGeneralBackendPreset(rawSettings, options = {}) {
+  const safeOpts = isPlainObject(options) ? options : {};
+  const next = normalizeSettings(rawSettings);
+  let general = next.providers.find((p) => p.id === 'provider_general_llm');
+  if (!general) {
+    general = createGeneralBackendPreset(
+      isPlainObject(safeOpts.provider) ? safeOpts.provider : {},
+    );
+    next.providers.push(general);
+  }
+
+  next.defaultTextBackend.providerId = general.id;
+  if (typeof safeOpts.defaultModel === 'string' && safeOpts.defaultModel.trim().length > 0) {
+    next.defaultTextBackend.model = safeOpts.defaultModel.trim();
+  } else if (!next.defaultTextBackend.model) {
+    next.defaultTextBackend.model = 'gpt-4o-mini';
+  }
+
+  // 清空文本槽位对硅基流动的误绑（如果之前未独立填模型，则自动继承新的通用主力 API）
+  for (const slotName of [
+    ROUTING_SLOTS.QUICK_EVALUATOR,
+    ROUTING_SLOTS.FAST_EXTRACTOR,
+    ROUTING_SLOTS.DEEP_CONSOLIDATOR,
+  ]) {
+    if (next.routing[slotName].providerId === 'provider_siliconflow') {
+      next.routing[slotName].providerId = '';
+    }
+  }
+
+  return { settings: normalizeSettings(next), provider: general };
 }
 
 /**
@@ -987,6 +1083,68 @@ export async function callFastExtract(settings, messages, options = {}) {
  */
 export async function callDeepConsolidate(settings, messages, options = {}) {
   return callChatSlot(settings, ROUTING_SLOTS.DEEP_CONSOLIDATOR, messages, 0.25, options);
+}
+
+/**
+ * 新角色卡/世界书自动建档接口 `POST {baseUrl}/chat/completions`：
+ * 优先走「全局默认后台文本 API（通用主力 API）」，若未设置则依次回退 `fastExtractor` / `deepConsolidator`，
+ * 绝不占用硅基流动向量/精排槽位。
+ *
+ * @param {unknown} settings
+ * @param {Array<{ role: string, content: string }>} messages
+ * @param {ApiCallOptions} [options={}]
+ * @returns {Promise<ChatSlotCallResult>}
+ */
+export async function callCharacterBootstrap(settings, messages, options = {}) {
+  const safeSettings = normalizeSettings(settings);
+  const safeOptions = isPlainObject(options) ? options : {};
+
+  // 若配置了全局默认后台文本 API，优先用该渠道执行建档（即使 fastExtractor 开关暂未打开也可用）
+  const hasDefaultBackend =
+    Boolean(safeSettings.defaultTextBackend.providerId) &&
+    Boolean(safeSettings.defaultTextBackend.model);
+  if (hasDefaultBackend) {
+    const bootstrapSettings = normalizeSettings({
+      ...safeSettings,
+      routing: {
+        ...safeSettings.routing,
+        fastExtractor: {
+          ...safeSettings.routing.fastExtractor,
+          enabled: true,
+          providerId: safeSettings.defaultTextBackend.providerId,
+          model: safeSettings.defaultTextBackend.model,
+          timeoutMs: Math.max(25000, safeSettings.routing.fastExtractor.timeoutMs),
+        },
+      },
+    });
+    return callChatSlot(bootstrapSettings, ROUTING_SLOTS.FAST_EXTRACTOR, messages, 0.2, {
+      ...safeOptions,
+      ignoreEnabled: true,
+    });
+  }
+
+  // 回退：优先 fastExtractor，其次 deepConsolidator
+  if (safeSettings.routing.fastExtractor.providerId && safeSettings.routing.fastExtractor.model) {
+    return callChatSlot(safeSettings, ROUTING_SLOTS.FAST_EXTRACTOR, messages, 0.2, {
+      ...safeOptions,
+      ignoreEnabled: true,
+    });
+  }
+  if (
+    safeSettings.routing.deepConsolidator.providerId &&
+    safeSettings.routing.deepConsolidator.model
+  ) {
+    return callChatSlot(safeSettings, ROUTING_SLOTS.DEEP_CONSOLIDATOR, messages, 0.2, {
+      ...safeOptions,
+      ignoreEnabled: true,
+    });
+  }
+
+  return {
+    ok: false,
+    content: '',
+    error: '未配置通用主力 API（全局默认后台文本 API 或异步抽取模型），将自动降级为本地规则建档',
+  };
 }
 
 /**

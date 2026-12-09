@@ -745,4 +745,134 @@
   .hm-field-inline {
     justify-content: space-between;
   }
+
+  .hm-float-stats-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==================== 悬浮窗按钮与一角色一面板进度浮窗 ==================== */
+.hm-float-root {
+  position: fixed;
+  right: 12px;
+  bottom: 72px;
+  z-index: 9990;
+  font-family: inherit;
+  color: var(--SmartThemeBodyColor, #e5e7eb);
+  box-sizing: border-box;
+}
+
+.hm-float-root *,
+.hm-float-root *::before,
+.hm-float-root *::after {
+  box-sizing: border-box;
+}
+
+.hm-float-fab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  max-width: calc(100vw - 24px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(99, 102, 241, 0.55);
+  background: rgba(17, 24, 39, 0.92);
+  color: #f3f4f6;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(8px);
+}
+
+.hm-float-fab:hover {
+  border-color: rgba(129, 140, 248, 0.9);
+  background: rgba(30, 41, 59, 0.96);
+}
+
+.hm-float-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #34d399;
+  flex-shrink: 0;
+}
+
+.hm-float-dot-low {
+  background: #f43f5e;
+}
+
+.hm-float-drawer {
+  position: fixed;
+  right: 10px;
+  bottom: 120px;
+  width: min(380px, calc(100vw - 20px));
+  max-height: min(76vh, 620px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: var(--SmartThemeBlurTintColor, rgba(15, 23, 42, 0.97));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hm-float-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.hm-float-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.hm-float-close {
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.hm-float-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hm-float-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(99, 102, 241, 0.16);
+  border: 1px solid rgba(129, 140, 248, 0.32);
+  color: #e0e7ff;
+}
+
+.hm-float-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.hm-float-stat-box {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(30, 41, 59, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  font-size: 12px;
 }
