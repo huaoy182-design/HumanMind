@@ -689,9 +689,28 @@
             <label for="hm-default-text-provider">默认后台渠道</label>
             <select id="hm-default-text-provider" class="hm-select"></select>
           </div>
+          <div class="hm-btn-row">
+            <button type="button" id="hm-btn-fetch-default-models" class="hm-btn hm-btn-secondary hm-btn-full">
+              自动索引主力 API 可用模型列表
+            </button>
+          </div>
+          <div id="hm-default-text-models-result" class="hm-probe-result hm-hidden"></div>
           <div class="hm-field">
-            <label for="hm-default-text-model">默认后台模型名称</label>
-            <input type="text" id="hm-default-text-model" class="hm-input" placeholder="例如：Qwen/Qwen2.5-7B-Instruct 或 gemini-2.5-flash" />
+            <label for="hm-default-text-model-select">已索引可用模型（点选直接填入下方）</label>
+            <select id="hm-default-text-model-select" class="hm-select">
+              <option value="">-- 点击上方按钮自动索引模型，或直接在下方手填 --</option>
+            </select>
+          </div>
+          <div class="hm-field">
+            <label for="hm-default-text-model">默认后台模型名称（支持输入关键字联想或自由手填）</label>
+            <input
+              type="text"
+              id="hm-default-text-model"
+              list="hm-default-text-model-list"
+              class="hm-input"
+              placeholder="例如：Qwen/Qwen2.5-7B-Instruct 或 gemini-2.5-flash"
+            />
+            <datalist id="hm-default-text-model-list"></datalist>
           </div>
         </div>
 

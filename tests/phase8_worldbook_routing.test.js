@@ -8,6 +8,7 @@ import {
   applyGeneralBackendPreset,
   applySiliconFlowVectorPreset,
   callCharacterBootstrap,
+  fetchProviderModels,
 } from '../adapters/apiRouter.js';
 import { getCharacterWorldBookProfile } from '../adapters/stBridge.js';
 import {
@@ -405,5 +406,60 @@ describe('Phase 8: 双 API 分工（硅基流动=向量/精排 + 通用主力 AP
     expect(stateB.self_model.facts.some((f) => f.key === '剑客背景')).toBe(false);
     expect(stateB.self_model.profile.speechStyle).toBe('俏皮温暖');
     expect(stateB.self_model.profile.sleepSchedule.lateNightStartHour).toBe(22);
+  });
+
+  it('6. 主力 API 自动索引可用模型列表（GET /models 兼容 data[] / models[] 变体及精准中文错误诊断）', async () => {
+    const dual = applyGeneralBackendPreset(createDefaultSettings(), {
+      provider: { baseUrl: 'https://relay.example.com/v1///', apiKey: 'sk-relay-123' },
+      defaultModel: 'gemini-2.5-flash',
+    }).settings;
+
+    // 1. 标准 OpenAI { data: [{ id }] } 响应：自动去除 URL 尾斜杠、去重、按字母排序
+    let capturedReq = null;
+    const resOpenAI = await fetchProviderModels(dual, '', {
+      fetchImpl: async (url, init) => {
+        capturedReq = { url, init };
+        return makeMockResponse(200, {
+          object: 'list',
+          data: [
+            { id: 'gpt-4o-mini' },
+            { id: 'deepseek-chat' },
+            { id: 'gpt-4o-mini' },
+            { id: 'gemini-2.5-flash' },
+          ],
+        });
+      },
+    });
+    expect(capturedReq.url).toBe('https://relay.example.com/v1/models');
+    expect(capturedReq.init.method).toBe('GET');
+    expect(capturedReq.init.headers.Authorization).toBe('Bearer sk-relay-123');
+    expect(resOpenAI.ok).toBe(true);
+    expect(resOpenAI.models).toEqual(['deepseek-chat', 'gemini-2.5-flash', 'gpt-4o-mini']);
+    expect(resOpenAI.message).toContain('3 个可用模型');
+
+    // 2. 变体 { models: [{ name }] } 响应兼容
+    const resVariant = await fetchProviderModels(dual, '', {
+      fetchImpl: async () =>
+        makeMockResponse(200, {
+          models: [{ name: 'qwen2.5:7b' }, { name: 'llama3.1:8b' }],
+        }),
+    });
+    expect(resVariant.ok).toBe(true);
+    expect(resVariant.models).toEqual(['llama3.1:8b', 'qwen2.5:7b']);
+
+    // 3. 401 鉴权失败与 CORS 失败时返回精准中文诊断且绝不抛异常
+    const res401 = await fetchProviderModels(dual, '', {
+      fetchImpl: async () => makeMockResponse(401, { error: { message: 'Invalid key' } }),
+    });
+    expect(res401.ok).toBe(false);
+    expect(res401.message).toContain('HTTP 401');
+
+    const resCors = await fetchProviderModels(dual, '', {
+      fetchImpl: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+    });
+    expect(resCors.ok).toBe(false);
+    expect(resCors.message).toContain('CORS');
   });
 });

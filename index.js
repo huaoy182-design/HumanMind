@@ -70,6 +70,7 @@ import {
   callFastExtract,
   callQuickEval,
   createRetrieverRerankFn,
+  fetchProviderModels,
   testSlotConnection,
 } from './adapters/apiRouter.js';
 import {
@@ -1157,6 +1158,16 @@ export async function testApiSlot(slotName, settingsOverride) {
 }
 
 /**
+ * 供设置面板自动索引主力 API（或指定渠道）的可用模型名列表。
+ * @param {string} [providerId]
+ * @param {unknown} [settingsOverride]
+ */
+export async function fetchAvailableModels(providerId = '', settingsOverride) {
+  const targetSettings = settingsOverride !== undefined ? settingsOverride : await ensureSettingsLoaded();
+  return fetchProviderModels(targetSettings, providerId);
+}
+
+/**
  * 获取全部已持久化会话列表（供 UI 会话管理视图使用）。
  */
 export function getPersistedSessions() {
@@ -1190,6 +1201,7 @@ export const humanMindController = Object.freeze({
   exportFullDatabaseBackup,
   importFullDatabaseBackup,
   testApiSlot,
+  fetchAvailableModels,
   getPersistedSessions,
   getSessionStateByKey,
   getEffectiveDate,

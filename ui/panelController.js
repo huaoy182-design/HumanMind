@@ -142,6 +142,7 @@ function buildSimulatedTimestampForHour(hour, baseMs = null) {
  * @property {() => Promise<{ ok: boolean, json?: string, error?: string }>} exportFullDatabaseBackup
  * @property {(jsonString: string) => Promise<{ ok: boolean, importedSessionCount?: number, error?: string }>} importFullDatabaseBackup
  * @property {(slotName: import('../core/schema.js').RoutingSlotName, settingsOverride?: unknown) => Promise<{ ok: boolean, latencyMs: number, message: string }>} testApiSlot
+ * @property {(providerId?: string, settingsOverride?: unknown) => Promise<{ ok: boolean, models: string[], latencyMs: number, message: string, error: string | null }>} fetchAvailableModels
  * @property {() => Promise<Array<Record<string, any>>>} getPersistedSessions
  * @property {(sessionKey: string) => Promise<import('../core/schema.js').HumanMindState>} getSessionStateByKey
  * @property {(settings?: import('../core/schema.js').HumanMindSettings) => Date} getEffectiveDate
@@ -436,7 +437,11 @@ export async function mountHumanMindPanel(controller) {
     btnCancelProvider: $id('hm-btn-cancel-provider'),
 
     defaultTextProvider: $id('hm-default-text-provider'),
+    btnFetchDefaultModels: $id('hm-btn-fetch-default-models'),
+    defaultTextModelsResult: $id('hm-default-text-models-result'),
+    defaultTextModelSelect: $id('hm-default-text-model-select'),
     defaultTextModel: $id('hm-default-text-model'),
+    defaultTextModelList: $id('hm-default-text-model-list'),
 
     slots: {
       quickEvaluator: {
@@ -1894,11 +1899,97 @@ export async function mountHumanMindPanel(controller) {
     dom.behaviorAutoConsolidate,
     dom.behaviorAutoBootstrap,
     dom.behaviorDebugLog,
-    dom.defaultTextProvider,
     dom.defaultTextModel,
   ]) {
     inputEl.addEventListener('change', () => persistSettingsFromForm());
   }
+
+  /**
+   * 展示主力 API 自动索引可用模型结果，并同步填充下拉框与 datalist 自动联想。
+   * @param {boolean} [silent=false]
+   */
+  async function runFetchDefaultModels(silent = false) {
+    const providerId = dom.defaultTextProvider.value || '';
+    if (!providerId) {
+      if (!silent) {
+        dom.defaultTextModelsResult.textContent = '请先在上方选择一个主力渠道后再索引可用模型';
+        dom.defaultTextModelsResult.className = 'hm-probe-result hm-probe-err';
+      }
+      return;
+    }
+
+    dom.btnFetchDefaultModels.disabled = true;
+    if (!silent) {
+      dom.defaultTextModelsResult.textContent = '正在向主力 API 请求 /models 自动索引可用模型列表…';
+      dom.defaultTextModelsResult.className = 'hm-probe-result hm-probe-ok';
+    }
+    try {
+      const res = await controller.fetchAvailableModels(providerId, currentSnapshot.settings);
+      if (!res.ok || !Array.isArray(res.models) || res.models.length === 0) {
+        if (!silent) {
+          dom.defaultTextModelsResult.textContent = res.message || '未能索引到可用模型';
+          dom.defaultTextModelsResult.className = 'hm-probe-result hm-probe-err';
+        }
+        return;
+      }
+
+      // 填充快速选择下拉框与输入框自动补全 datalist
+      clearChildren(dom.defaultTextModelSelect);
+      const placeholderOpt = document.createElement('option');
+      placeholderOpt.value = '';
+      placeholderOpt.textContent = `-- 共索引到 ${res.models.length} 个可用模型，点选填入 --`;
+      dom.defaultTextModelSelect.appendChild(placeholderOpt);
+
+      clearChildren(dom.defaultTextModelList);
+      for (const modelName of res.models) {
+        const opt = document.createElement('option');
+        opt.value = modelName;
+        opt.textContent = modelName;
+        dom.defaultTextModelSelect.appendChild(opt);
+
+        const dlOpt = document.createElement('option');
+        dlOpt.value = modelName;
+        dom.defaultTextModelList.appendChild(dlOpt);
+      }
+
+      const currentModel = (dom.defaultTextModel.value || '').trim();
+      if (currentModel && res.models.includes(currentModel)) {
+        dom.defaultTextModelSelect.value = currentModel;
+      }
+
+      dom.defaultTextModelsResult.textContent = res.message;
+      dom.defaultTextModelsResult.className = 'hm-probe-result hm-probe-ok';
+    } catch (err) {
+      if (!silent) {
+        dom.defaultTextModelsResult.textContent = `索引异常：${err instanceof Error ? err.message : String(err)}`;
+        dom.defaultTextModelsResult.className = 'hm-probe-result hm-probe-err';
+      }
+    } finally {
+      dom.btnFetchDefaultModels.disabled = false;
+    }
+  }
+
+  dom.btnFetchDefaultModels.addEventListener('click', async () => {
+    await persistSettingsFromForm();
+    await runFetchDefaultModels(false);
+  });
+
+  dom.defaultTextModelSelect.addEventListener('change', async () => {
+    const chosen = dom.defaultTextModelSelect.value.trim();
+    if (!chosen) return;
+    dom.defaultTextModel.value = chosen;
+    await persistSettingsFromForm();
+  });
+
+  // 切换主力渠道时自动保存；若该渠道已填 URL 与 Key，顺带静默索引可用模型
+  dom.defaultTextProvider.addEventListener('change', async () => {
+    await persistSettingsFromForm();
+    const provId = dom.defaultTextProvider.value || '';
+    const prov = currentSnapshot.settings?.providers?.find((p) => p.id === provId);
+    if (prov && prov.baseUrl && prov.apiKey) {
+      runFetchDefaultModels(true);
+    }
+  });
 
   // Tab 3：一键配置硅基流动（专职向量/精排） & 一键配置通用主力 API（专职其他所有任务）
   dom.btnAddSiliconFlow.addEventListener('click', async () => {
@@ -1973,6 +2064,15 @@ export async function mountHumanMindPanel(controller) {
 
     dom.providerEditor.classList.add('hm-hidden');
     await controller.saveAndReloadSettings(next);
+
+    // 若刚保存的渠道正是主力 API 且已填写 URL 与 Key，自动静默索引一次可用模型列表
+    if (
+      updatedProv.id === next.defaultTextBackend?.providerId &&
+      updatedProv.baseUrl &&
+      updatedProv.apiKey
+    ) {
+      runFetchDefaultModels(true);
+    }
   });
 
   // Tab 3：4 槽位变更持久化 + 测试连通性按钮

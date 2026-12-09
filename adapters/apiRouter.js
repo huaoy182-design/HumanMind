@@ -1246,3 +1246,142 @@ export async function testSlotConnection(settings, slotName, options = {}) {
     message: `连接成功（模型 ${res.model}${reuseTag}${fallbackTag}，耗时 ${latencyMs}ms）`,
   };
 }
+
+/**
+ * 自动索引指定渠道的可用模型列表（标准 OpenAI 兼容 `GET {baseUrl}/models`，
+ * 同时兼容 `{ data: [{ id }] }`、`{ models: [{ id|name }] }` 及字符串数组变体）。
+ *
+ * @param {unknown} settings - HumanMindSettings
+ * @param {string} [providerIdOverride] - 指定渠道 ID；留空时默认索引「全局默认后台文本 API（通用主力 API）」
+ * @param {ApiCallOptions} [options={}]
+ * @returns {Promise<{ ok: boolean, models: string[], latencyMs: number, message: string, error: string | null }>}
+ */
+export async function fetchProviderModels(settings, providerIdOverride = '', options = {}) {
+  const safeSettings = normalizeSettings(settings);
+  const safeOptions = isPlainObject(options) ? options : {};
+  const targetProviderId =
+    typeof providerIdOverride === 'string' && providerIdOverride.trim().length > 0
+      ? providerIdOverride.trim()
+      : safeSettings.defaultTextBackend.providerId;
+
+  if (!targetProviderId) {
+    return {
+      ok: false,
+      models: [],
+      latencyMs: 0,
+      message: '请先在「全局默认后台文本 API」中选择一个主力渠道',
+      error: '未选择渠道',
+    };
+  }
+
+  const provider = safeSettings.providers.find((p) => p.id === targetProviderId) || null;
+  if (!provider) {
+    return {
+      ok: false,
+      models: [],
+      latencyMs: 0,
+      message: `未找到渠道「${targetProviderId}」，请检查 API 渠道池配置`,
+      error: '渠道不存在',
+    };
+  }
+  if (!provider.baseUrl) {
+    return {
+      ok: false,
+      models: [],
+      latencyMs: 0,
+      message: `渠道「${provider.name}」尚未填写 Base URL`,
+      error: 'Base URL 为空',
+    };
+  }
+
+  const baseUrl = provider.baseUrl.replace(/\/+$/, '');
+  const url = `${baseUrl}/models`;
+  const headers = buildRequestHeaders(provider);
+  delete headers['Content-Type'];
+  const timeoutMs = clamp(safeOptions.timeoutMs, MIN_RUNTIME_TIMEOUT_MS, MAX_RUNTIME_TIMEOUT_MS, 12000);
+  const startMs = Date.now();
+
+  try {
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        headers,
+        signal: safeOptions.signal,
+      },
+      timeoutMs,
+      safeOptions.fetchImpl,
+    );
+    const latencyMs = Math.max(0, Date.now() - startMs);
+    const bodyText = typeof response.text === 'function' ? await response.text() : '';
+
+    if (!response.ok) {
+      const diag = diagnoseApiError(null, response, bodyText);
+      return {
+        ok: false,
+        models: [],
+        latencyMs,
+        message: diag,
+        error: diag,
+      };
+    }
+
+    let parsed;
+    try {
+      parsed = bodyText.trim().length > 0 ? JSON.parse(bodyText) : {};
+    } catch (parseErr) {
+      const msg = `模型列表接口返回了非 JSON 内容（${parseErr instanceof Error ? parseErr.message : String(parseErr)}）`;
+      return { ok: false, models: [], latencyMs, message: msg, error: msg };
+    }
+
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : isPlainObject(parsed) && Array.isArray(parsed.data)
+        ? parsed.data
+        : isPlainObject(parsed) && Array.isArray(parsed.models)
+          ? parsed.models
+          : [];
+
+    /** @type {Set<string>} */
+    const modelSet = new Set();
+    for (const entry of rawList) {
+      if (typeof entry === 'string' && entry.trim().length > 0) {
+        modelSet.add(entry.trim());
+      } else if (isPlainObject(entry)) {
+        const id =
+          typeof entry.id === 'string' && entry.id.trim().length > 0
+            ? entry.id.trim()
+            : typeof entry.name === 'string' && entry.name.trim().length > 0
+              ? entry.name.trim()
+              : '';
+        if (id.length > 0) {
+          modelSet.add(id);
+        }
+      }
+    }
+
+    const models = Array.from(modelSet).sort((a, b) => a.localeCompare(b));
+    if (models.length === 0) {
+      const emptyMsg = '接口请求成功，但未返回任何可用模型名（data[] 为空），请手动输入模型名称';
+      return { ok: false, models: [], latencyMs, message: emptyMsg, error: emptyMsg };
+    }
+
+    return {
+      ok: true,
+      models,
+      latencyMs,
+      message: `已自动索引到 ${models.length} 个可用模型（耗时 ${latencyMs}ms）`,
+      error: null,
+    };
+  } catch (err) {
+    const latencyMs = Math.max(0, Date.now() - startMs);
+    const diag = diagnoseApiError(err, null, '');
+    return {
+      ok: false,
+      models: [],
+      latencyMs,
+      message: diag,
+      error: diag,
+    };
+  }
+}
