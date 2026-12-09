@@ -1,0 +1,822 @@
+<div id="humanmind-root" class="hm-root">
+  <div class="inline-drawer hm-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header hm-drawer-header">
+      <div class="hm-title-wrap">
+        <span class="hm-title">HumanMind 类人记忆与情绪引擎</span>
+        <span class="hm-version-pill">v0.3.0</span>
+      </div>
+      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+
+    <div class="inline-drawer-content hm-drawer-content">
+      <!-- 顶部总控栏 -->
+      <div class="hm-topbar">
+        <label class="hm-switch-label" for="hm-master-enabled">
+          <input type="checkbox" id="hm-master-enabled" class="hm-checkbox" checked />
+          <span>启用 HumanMind 引擎</span>
+        </label>
+        <span id="hm-session-badge" class="hm-badge hm-badge-muted">未打开角色聊天</span>
+      </div>
+
+      <!-- 联调提醒条 -->
+      <div class="hm-notice">
+        <strong>联调提示：</strong>为避免记忆冲突与提示词冗余，建议在酒馆设置中关闭自带的「向量存储（Vector Storage）」与「聊天总结（Summarize）」。
+      </div>
+
+      <!-- 实时运行状态反馈条 -->
+      <div id="hm-status-bar" class="hm-status-bar" role="status" aria-live="polite">
+        HumanMind 已就绪
+      </div>
+
+      <!-- 顶部横向可切换 Tab 导航 -->
+      <div class="hm-tabs" role="tablist" aria-label="HumanMind 功能分区">
+        <button
+          type="button"
+          id="hm-tab-btn-sandbox"
+          class="hm-tab-btn hm-active"
+          role="tab"
+          aria-selected="true"
+          data-hm-tab="sandbox"
+        >
+          沙盒调试
+        </button>
+        <button
+          type="button"
+          id="hm-tab-btn-memory"
+          class="hm-tab-btn"
+          role="tab"
+          aria-selected="false"
+          data-hm-tab="memory"
+        >
+          记忆库
+        </button>
+        <button
+          type="button"
+          id="hm-tab-btn-api"
+          class="hm-tab-btn"
+          role="tab"
+          aria-selected="false"
+          data-hm-tab="api"
+        >
+          API设置
+        </button>
+      </div>
+
+      <!-- ==================== TAB 1：实时状态与实验沙盒 ==================== -->
+      <section id="hm-tab-sandbox" class="hm-tab-panel hm-active" role="tabpanel">
+        <!-- 动态情绪、怒气、精力、姿态与防线仪表盘 -->
+        <div class="hm-card">
+          <div class="hm-card-header">
+            <span class="hm-card-title">动态情绪与心理防线</span>
+            <span id="hm-stage-badge" class="hm-badge hm-badge-accent">陌生期</span>
+          </div>
+
+          <div id="hm-inhibition-card" class="hm-inhibition-highlight">
+            <div class="hm-inhibition-row">
+              <span class="hm-inhibition-label">当前抑制阈值 (Inhibition Threshold)</span>
+              <strong id="hm-inhibition-val" class="hm-inhibition-value">0.70</strong>
+            </div>
+            <div class="hm-meter hm-meter-lg">
+              <div id="hm-inhibition-bar" class="hm-meter-fill hm-fill-inhibition" style="width: 70%"></div>
+            </div>
+            <div id="hm-inhibition-breakdown" class="hm-breakdown-text">
+              基础防线 -- ｜ 昼夜折扣 -- ｜ 脆弱 -- ｜ 唤醒 -- ｜ 怒气 --
+            </div>
+          </div>
+
+          <div class="hm-gauges">
+            <div class="hm-gauge-item">
+              <div class="hm-gauge-head">
+                <span>愉悦度 Valence（低落 ~ 愉悦）</span>
+                <span id="hm-gauge-valence-val" class="hm-mono">0.00</span>
+              </div>
+              <div class="hm-meter">
+                <div id="hm-gauge-valence-bar" class="hm-meter-fill hm-fill-valence" style="width: 50%"></div>
+              </div>
+            </div>
+
+            <div class="hm-gauge-item">
+              <div class="hm-gauge-head">
+                <span>唤醒度 Arousal（平静 ~ 上头）</span>
+                <span id="hm-gauge-arousal-val" class="hm-mono">0.30</span>
+              </div>
+              <div class="hm-meter">
+                <div id="hm-gauge-arousal-bar" class="hm-meter-fill hm-fill-arousal" style="width: 30%"></div>
+              </div>
+            </div>
+
+            <div class="hm-gauge-item">
+              <div class="hm-gauge-head">
+                <span>脆弱度 Vulnerability（坚硬 ~ 心软）</span>
+                <span id="hm-gauge-vuln-val" class="hm-mono">0.15</span>
+              </div>
+              <div class="hm-meter">
+                <div id="hm-gauge-vuln-bar" class="hm-meter-fill hm-fill-vuln" style="width: 15%"></div>
+              </div>
+            </div>
+
+            <div class="hm-gauge-item">
+              <div class="hm-gauge-head">
+                <span>怒气/烦躁 Anger（平和 ~ 破防发火）</span>
+                <span id="hm-gauge-anger-val" class="hm-mono">0.00</span>
+              </div>
+              <div class="hm-meter">
+                <div id="hm-gauge-anger-bar" class="hm-meter-fill hm-fill-anger" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="hm-gauge-item">
+              <div class="hm-gauge-head">
+                <span>精力 Energy（疲惫 ~ 充沛）</span>
+                <span id="hm-gauge-energy-val" class="hm-mono">0.75</span>
+              </div>
+              <div class="hm-meter">
+                <div id="hm-gauge-energy-bar" class="hm-meter-fill hm-fill-energy" style="width: 75%"></div>
+              </div>
+            </div>
+
+            <div class="hm-gauge-item">
+              <div class="hm-gauge-head">
+                <span>亲密度 Intimacy</span>
+                <span id="hm-gauge-intimacy-val" class="hm-mono">0.00</span>
+              </div>
+              <div class="hm-meter">
+                <div id="hm-gauge-intimacy-bar" class="hm-meter-fill hm-fill-intimacy" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="hm-grid-2">
+              <div class="hm-gauge-item">
+                <div class="hm-gauge-head">
+                  <span>对方热情</span>
+                  <span id="hm-gauge-signal-warmth-val" class="hm-mono">0.50</span>
+                </div>
+                <div class="hm-meter">
+                  <div id="hm-gauge-signal-warmth-bar" class="hm-meter-fill hm-fill-valence" style="width: 50%"></div>
+                </div>
+              </div>
+              <div class="hm-gauge-item">
+                <div class="hm-gauge-head">
+                  <span>对方谨慎</span>
+                  <span id="hm-gauge-signal-caution-val" class="hm-mono">0.30</span>
+                </div>
+                <div class="hm-meter">
+                  <div id="hm-gauge-signal-caution-bar" class="hm-meter-fill hm-fill-arousal" style="width: 30%"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 实验覆写：模拟时钟 + 情绪/怒气/亲密度/对方姿态滑块 -->
+        <div class="hm-card">
+          <div class="hm-card-header">
+            <span class="hm-card-title">时空覆写与实时情绪沙盒</span>
+            <span id="hm-time-current-label" class="hm-muted hm-mono">真实时钟</span>
+          </div>
+
+          <div class="hm-time-controls">
+            <label class="hm-switch-label" for="hm-time-override-enabled">
+              <input type="checkbox" id="hm-time-override-enabled" class="hm-checkbox" />
+              <span>启用模拟时间覆写</span>
+            </label>
+            <div class="hm-btn-row">
+              <button type="button" id="hm-btn-time-day" class="hm-btn hm-btn-secondary">白天 14:00</button>
+              <button type="button" id="hm-btn-time-night" class="hm-btn hm-btn-secondary">深夜 02:00</button>
+              <select id="hm-time-hour-select" class="hm-select hm-select-compact" aria-label="自定义模拟小时">
+                <option value="0">00:00</option>
+                <option value="1">01:00</option>
+                <option value="2" selected>02:00</option>
+                <option value="3">03:00</option>
+                <option value="4">04:00</option>
+                <option value="5">05:00</option>
+                <option value="6">06:00</option>
+                <option value="7">07:00</option>
+                <option value="8">08:00</option>
+                <option value="9">09:00</option>
+                <option value="10">10:00</option>
+                <option value="11">11:00</option>
+                <option value="12">12:00</option>
+                <option value="13">13:00</option>
+                <option value="14">14:00</option>
+                <option value="15">15:00</option>
+                <option value="16">16:00</option>
+                <option value="17">17:00</option>
+                <option value="18">18:00</option>
+                <option value="19">19:00</option>
+                <option value="20">20:00</option>
+                <option value="21">21:00</option>
+                <option value="22">22:00</option>
+                <option value="23">23:00</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="hm-slider-group">
+            <div class="hm-slider-row">
+              <div class="hm-slider-head">
+                <label for="hm-slider-valence">愉悦度 Valence</label>
+                <span id="hm-val-valence" class="hm-mono">0.00</span>
+              </div>
+              <input type="range" id="hm-slider-valence" class="hm-range" min="-1" max="1" step="0.05" value="0" />
+            </div>
+
+            <div class="hm-slider-row">
+              <div class="hm-slider-head">
+                <label for="hm-slider-arousal">唤醒度 Arousal</label>
+                <span id="hm-val-arousal" class="hm-mono">0.30</span>
+              </div>
+              <input type="range" id="hm-slider-arousal" class="hm-range" min="0" max="1" step="0.05" value="0.3" />
+            </div>
+
+            <div class="hm-slider-row">
+              <div class="hm-slider-head">
+                <label for="hm-slider-vuln">脆弱度 Vulnerability</label>
+                <span id="hm-val-vuln" class="hm-mono">0.15</span>
+              </div>
+              <input type="range" id="hm-slider-vuln" class="hm-range" min="0" max="1" step="0.05" value="0.15" />
+            </div>
+
+            <div class="hm-slider-row">
+              <div class="hm-slider-head">
+                <label for="hm-slider-anger">怒气值 Anger</label>
+                <span id="hm-val-anger" class="hm-mono">0.00</span>
+              </div>
+              <input type="range" id="hm-slider-anger" class="hm-range" min="0" max="1" step="0.05" value="0" />
+            </div>
+
+            <div class="hm-slider-row">
+              <div class="hm-slider-head">
+                <label for="hm-slider-energy">精力 Energy</label>
+                <span id="hm-val-energy" class="hm-mono">0.75</span>
+              </div>
+              <input type="range" id="hm-slider-energy" class="hm-range" min="0" max="1" step="0.05" value="0.75" />
+            </div>
+
+            <div class="hm-slider-row">
+              <div class="hm-slider-head">
+                <label for="hm-slider-intimacy">亲密度 Intimacy</label>
+                <span id="hm-val-intimacy" class="hm-mono">0.00</span>
+              </div>
+              <input type="range" id="hm-slider-intimacy" class="hm-range" min="0" max="1" step="0.02" value="0" />
+            </div>
+          </div>
+
+          <div class="hm-btn-row">
+            <button type="button" id="hm-btn-sim-encourage" class="hm-btn hm-btn-accent hm-btn-full">
+              模拟「低落期被温暖鼓舞」情绪冲击
+            </button>
+          </div>
+        </div>
+
+        <!-- 折叠子区：双向 6 维人格、静态锚点、实时姿态与博弈预览 -->
+        <details class="hm-details" open>
+          <summary class="hm-details-summary">双向 6 维人格、人设锚点与连续博弈姿态</summary>
+          <div class="hm-details-body">
+            <div class="hm-subblock">
+              <div class="hm-subtitle">角色自我模型（self_model）</div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-self-warmth">温暖度 warmth（0 高冷慢热 ~ 1 热情外露）</label>
+                  <span id="hm-self-warmth-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-self-warmth" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-self-reactivity">易怒/敏感 reactivity（0 钝感平稳 ~ 1 暴躁敏感）</label>
+                  <span id="hm-self-reactivity-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-self-reactivity" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-self-dominance">主导性 dominance（0 顺从退让 ~ 1 强势主导）</label>
+                  <span id="hm-self-dominance-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-self-dominance" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-self-guard">防备心 guard（0 低设防 ~ 1 高防备克制）</label>
+                  <span id="hm-self-guard-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-self-guard" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-self-empathy">共情/心软度 empathy（0 冷硬 ~ 1 易心软消气快）</label>
+                  <span id="hm-self-empathy-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-self-empathy" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-self-expressiveness">外露度 expressiveness（0 口是心非/嘴硬 ~ 1 直球坦诚）</label>
+                  <span id="hm-self-expressiveness-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-self-expressiveness" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+
+              <div class="hm-field">
+                <label for="hm-self-intent-preset">互动意图快捷预设（approachIntent）</label>
+                <select id="hm-self-intent-preset" class="hm-select">
+                  <option value="custom">自定义连续值</option>
+                  <option value="0">中立观望 (0.00)</option>
+                  <option value="0.8">主动靠近补偿 (+0.80)</option>
+                  <option value="0.35">温和安抚 (+0.35)</option>
+                  <option value="-0.7">刻意保持距离 (-0.70)</option>
+                </select>
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-self-intent">亲近意图 approachIntent（-1 疏远 ~ +1 主动亲近）</label>
+                  <span id="hm-self-intent-val" class="hm-mono">0.00</span>
+                </div>
+                <input type="range" id="hm-self-intent" class="hm-range" min="-1" max="1" step="0.05" value="0" />
+              </div>
+
+              <div class="hm-field">
+                <label for="hm-self-awareness">一阶自我认知（selfAwareness）</label>
+                <input
+                  type="text"
+                  id="hm-self-awareness"
+                  class="hm-input"
+                  placeholder="例如：知道自己有时脾气来得快，或者显得过于疏离"
+                />
+              </div>
+              <div class="hm-field">
+                <label for="hm-mirror-perceived">二阶镜像自我认知（我认为对方眼中的我）</label>
+                <input
+                  type="text"
+                  id="hm-mirror-perceived"
+                  class="hm-input"
+                  placeholder="例如：对方大概觉得我表面冷静其实挺嘴硬"
+                />
+              </div>
+              <div class="hm-field">
+                <label for="hm-profile-values">静态核心价值观（逗号分隔）</label>
+                <input
+                  type="text"
+                  id="hm-profile-values"
+                  class="hm-input"
+                  placeholder="例如：重承诺, 讨厌敷衍, 尊重隐私"
+                />
+              </div>
+              <div class="hm-field">
+                <label for="hm-profile-speech">语言风格底色（speechStyle）</label>
+                <input
+                  type="text"
+                  id="hm-profile-speech"
+                  class="hm-input"
+                  placeholder="例如：简短利落，偶尔带点口是心非的吐槽"
+                />
+              </div>
+              <div class="hm-grid-2">
+                <div class="hm-field">
+                  <label for="hm-profile-sleep-start">深夜低防线起始小时</label>
+                  <input type="number" id="hm-profile-sleep-start" class="hm-input" min="0" max="23" value="23" />
+                </div>
+                <div class="hm-field">
+                  <label for="hm-profile-sleep-end">深夜低防线结束小时</label>
+                  <input type="number" id="hm-profile-sleep-end" class="hm-input" min="0" max="23" value="5" />
+                </div>
+              </div>
+            </div>
+
+            <div class="hm-subblock">
+              <div class="hm-subtitle">对方画像（user_model）与当轮姿态信号覆写</div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-user-warmth">对方温暖度 warmth</label>
+                  <span id="hm-user-warmth-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-user-warmth" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-user-reactivity">对方易怒/敏感度 reactivity</label>
+                  <span id="hm-user-reactivity-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-user-reactivity" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-user-dominance">对方主导性 dominance</label>
+                  <span id="hm-user-dominance-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-user-dominance" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-user-guard">对方防备度 guard</label>
+                  <span id="hm-user-guard-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-user-guard" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-user-empathy">对方共情度 empathy</label>
+                  <span id="hm-user-empathy-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-user-empathy" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-user-expressiveness">对方外露度 expressiveness</label>
+                  <span id="hm-user-expressiveness-val" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-user-expressiveness" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+
+              <div class="hm-subtitle">实时对话信号覆写（lastSignals，便于测试自我归因）</div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-slider-sig-warmth">信号·对方热情 userWarmth</label>
+                  <span id="hm-val-sig-warmth" class="hm-mono">0.50</span>
+                </div>
+                <input type="range" id="hm-slider-sig-warmth" class="hm-range" min="0" max="1" step="0.05" value="0.5" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-slider-sig-caution">信号·对方谨慎 userCaution</label>
+                  <span id="hm-val-sig-caution" class="hm-mono">0.30</span>
+                </div>
+                <input type="range" id="hm-slider-sig-caution" class="hm-range" min="0" max="1" step="0.05" value="0.3" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-slider-sig-friction">信号·对话摩擦 friction</label>
+                  <span id="hm-val-sig-friction" class="hm-mono">0.10</span>
+                </div>
+                <input type="range" id="hm-slider-sig-friction" class="hm-range" min="0" max="1" step="0.05" value="0.1" />
+              </div>
+              <div class="hm-slider-row">
+                <div class="hm-slider-head">
+                  <label for="hm-slider-sig-supply">信号·情绪供给 emotionalSupply（-1 索取 ~ +1 托举）</label>
+                  <span id="hm-val-sig-supply" class="hm-mono">0.00</span>
+                </div>
+                <input type="range" id="hm-slider-sig-supply" class="hm-range" min="-1" max="1" step="0.05" value="0" />
+              </div>
+            </div>
+
+            <div class="hm-subblock">
+              <div class="hm-subtitle">实时博弈立场预览（interactionStance）</div>
+              <div id="hm-stance-bars" class="hm-stance-bars"></div>
+              <div id="hm-stance-guidance" class="hm-guidance-box"></div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 透视区：上轮实际注入 + Token 估算 / 召回记忆与图谱 / 压抑记忆门控 -->
+        <details class="hm-details">
+          <summary class="hm-details-summary">透视区：注入提示词 / Token 估算 / 记忆召回 / 压抑门控</summary>
+          <div class="hm-details-body">
+            <div class="hm-subblock">
+              <div class="hm-card-header">
+                <span class="hm-subtitle">上一轮实际注入的隐式 Prompt</span>
+                <span id="hm-inspect-prompt-meta" class="hm-muted hm-mono">尚未触发生成</span>
+              </div>
+              <pre id="hm-inspect-prompt-text" class="hm-code-box">（发送一条消息触发拦截器后在此查看实际注入文本）</pre>
+            </div>
+
+            <div class="hm-subblock">
+              <div class="hm-subtitle">本次召回的清晰 / 模糊记忆与图谱联想路径</div>
+              <div id="hm-inspect-retrieval" class="hm-list-box hm-muted">暂无检索轨迹</div>
+            </div>
+
+            <div class="hm-subblock">
+              <div class="hm-subtitle">隐性压抑记忆门控状态（已解锁 vs 锁闭）</div>
+              <div id="hm-inspect-suppressed" class="hm-list-box hm-muted">暂无隐性记忆</div>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- ==================== TAB 2：记忆库管理与睡眠巩固 ==================== -->
+      <section id="hm-tab-memory" class="hm-tab-panel" role="tabpanel">
+        <details class="hm-details" open>
+          <summary class="hm-details-summary">自我设定防打脸（self_model.facts）</summary>
+          <div class="hm-details-body">
+            <div id="hm-self-facts-list" class="hm-item-list"></div>
+            <div class="hm-inline-form">
+              <input type="text" id="hm-self-fact-key" class="hm-input" placeholder="属性键（如：作息 / 承诺）" />
+              <input type="text" id="hm-self-fact-value" class="hm-input" placeholder="具体设定值" />
+              <button type="button" id="hm-btn-add-self-fact" class="hm-btn hm-btn-secondary">保存 / 添加自我设定</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="hm-details" open>
+          <summary class="hm-details-summary">用户事实画像（user_model.facts）</summary>
+          <div class="hm-details-body">
+            <div id="hm-user-facts-list" class="hm-item-list"></div>
+            <div class="hm-inline-form">
+              <input type="text" id="hm-user-fact-key" class="hm-input" placeholder="属性键（如：状态 / 喜好）" />
+              <input type="text" id="hm-user-fact-value" class="hm-input" placeholder="事实值" />
+              <button type="button" id="hm-btn-add-user-fact" class="hm-btn hm-btn-secondary">保存 / 添加用户事实</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="hm-details">
+          <summary class="hm-details-summary">情景记忆库（episodic_memories）</summary>
+          <div class="hm-details-body">
+            <div id="hm-episodes-list" class="hm-item-list"></div>
+            <div class="hm-inline-form">
+              <textarea id="hm-episode-summary" class="hm-textarea" rows="2" placeholder="事件摘要（如：雨天一起分了一杯热奶茶）"></textarea>
+              <input type="text" id="hm-episode-keywords" class="hm-input" placeholder="关键词（逗号分隔，如：雨天,奶茶）" />
+              <div class="hm-field-inline">
+                <label for="hm-episode-arousal">情绪唤醒度 (0~1)</label>
+                <input type="number" id="hm-episode-arousal" class="hm-input hm-input-sm" min="0" max="1" step="0.1" value="0.5" />
+              </div>
+              <button type="button" id="hm-btn-add-episode" class="hm-btn hm-btn-secondary">保存 / 新增情景记忆</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="hm-details">
+          <summary class="hm-details-summary">时序知识图谱三元组（graph_edges）</summary>
+          <div class="hm-details-body">
+            <div id="hm-edges-list" class="hm-item-list"></div>
+            <div class="hm-inline-form">
+              <input type="text" id="hm-edge-source" class="hm-input" placeholder="头实体（如：白鞋）" />
+              <input type="text" id="hm-edge-relation" class="hm-input" placeholder="关系（如：怕）" />
+              <input type="text" id="hm-edge-target" class="hm-input" placeholder="尾实体（如：下雨）" />
+              <button type="button" id="hm-btn-add-edge" class="hm-btn hm-btn-secondary">新增图谱边</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="hm-details" open>
+          <summary class="hm-details-summary">隐性/压抑记忆（suppressed_memories）</summary>
+          <div class="hm-details-body">
+            <div id="hm-suppressed-list" class="hm-item-list"></div>
+            <div class="hm-inline-form">
+              <textarea
+                id="hm-suppressed-content"
+                class="hm-textarea"
+                rows="2"
+                placeholder="预设一条平时碍于防线不敢直说的心事（如：其实早就很在意你了）"
+              ></textarea>
+              <div class="hm-grid-2">
+                <div class="hm-field">
+                  <label for="hm-suppressed-min-intimacy">最低亲密度</label>
+                  <input type="number" id="hm-suppressed-min-intimacy" class="hm-input" min="0" max="1" step="0.05" value="0.65" />
+                </div>
+                <div class="hm-field">
+                  <label for="hm-suppressed-req-inhib">所需低抑制上限</label>
+                  <input type="number" id="hm-suppressed-req-inhib" class="hm-input" min="0" max="1" step="0.05" value="0.35" />
+                </div>
+              </div>
+              <button type="button" id="hm-btn-add-suppressed" class="hm-btn hm-btn-secondary">保存 / 添加隐性记忆</button>
+            </div>
+          </div>
+        </details>
+
+        <!-- 底部维护与快照/整库备份操作栏 -->
+        <div class="hm-card">
+          <div class="hm-card-title">记忆维护、会话快照与整库全量备份</div>
+          <div class="hm-action-grid">
+            <button type="button" id="hm-btn-sleep-now" class="hm-btn hm-btn-accent">立即执行睡眠巩固</button>
+            <button type="button" id="hm-btn-reset-session" class="hm-btn hm-btn-danger">重置当前会话记忆</button>
+            <button type="button" id="hm-btn-export-json" class="hm-btn hm-btn-secondary">导出当前会话快照</button>
+            <button type="button" id="hm-btn-import-json" class="hm-btn hm-btn-secondary">导入当前会话快照</button>
+            <button type="button" id="hm-btn-export-full" class="hm-btn hm-btn-secondary">整库全量导出</button>
+            <button type="button" id="hm-btn-import-full" class="hm-btn hm-btn-secondary">整库全量导入</button>
+          </div>
+          <input type="file" id="hm-import-file-input" class="hm-hidden" accept=".json,application/json" />
+          <input type="file" id="hm-import-full-input" class="hm-hidden" accept=".json,application/json" />
+          <div id="hm-memory-action-msg" class="hm-feedback-box hm-hidden"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3：多渠道 API 路由中心 ==================== -->
+      <section id="hm-tab-api" class="hm-tab-panel" role="tabpanel">
+        <div class="hm-card">
+          <div class="hm-card-title">注入预算与后台维护策略</div>
+          <div class="hm-grid-2">
+            <div class="hm-field">
+              <label for="hm-behavior-max-chars">最大注入字符预算</label>
+              <input type="number" id="hm-behavior-max-chars" class="hm-input" min="200" max="32000" step="100" value="2400" />
+            </div>
+            <div class="hm-field">
+              <label for="hm-behavior-idle-mins">冷场巩固静默（分钟）</label>
+              <input type="number" id="hm-behavior-idle-mins" class="hm-input" min="1" max="10080" step="5" value="30" />
+            </div>
+          </div>
+          <div class="hm-check-stack">
+            <label class="hm-switch-label" for="hm-behavior-auto-extract">
+              <input type="checkbox" id="hm-behavior-auto-extract" class="hm-checkbox" checked />
+              <span>每轮回复后自动执行快速抽取</span>
+            </label>
+            <label class="hm-switch-label" for="hm-behavior-auto-consolidate">
+              <input type="checkbox" id="hm-behavior-auto-consolidate" class="hm-checkbox" checked />
+              <span>冷场超时 / 跨天自动执行睡眠深度巩固</span>
+            </label>
+            <label class="hm-switch-label" for="hm-behavior-debug-log">
+              <input type="checkbox" id="hm-behavior-debug-log" class="hm-checkbox" />
+              <span>在浏览器控制台输出调试日志</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- API 渠道池管理 -->
+        <div class="hm-card">
+          <div class="hm-card-header">
+            <span class="hm-card-title">API 渠道池（Providers）</span>
+          </div>
+          <div class="hm-btn-row">
+            <button type="button" id="hm-btn-add-siliconflow" class="hm-btn hm-btn-accent">
+              + 一键添加硅基流动预设
+            </button>
+            <button type="button" id="hm-btn-new-provider" class="hm-btn hm-btn-secondary">
+              + 新增自定义渠道
+            </button>
+          </div>
+
+          <div id="hm-providers-list" class="hm-item-list"></div>
+
+          <div id="hm-provider-editor" class="hm-editor-box hm-hidden">
+            <input type="hidden" id="hm-prov-id" />
+            <div class="hm-field">
+              <label for="hm-prov-name">渠道显示名称</label>
+              <input type="text" id="hm-prov-name" class="hm-input" placeholder="例如：硅基流动 / Gemini 中转" />
+            </div>
+            <div class="hm-field">
+              <label for="hm-prov-baseurl">Base URL（需含 /v1，末尾斜杠自动去除）</label>
+              <input type="url" id="hm-prov-baseurl" class="hm-input" placeholder="https://api.siliconflow.cn/v1" />
+            </div>
+            <div class="hm-field">
+              <label for="hm-prov-apikey">API Key</label>
+              <input type="password" id="hm-prov-apikey" class="hm-input" placeholder="sk-..." autocomplete="off" />
+            </div>
+            <div class="hm-field">
+              <label for="hm-prov-headers">附加请求头 JSON（可选）</label>
+              <textarea id="hm-prov-headers" class="hm-textarea hm-mono" rows="2" placeholder='{"X-Title": "HumanMind"}'></textarea>
+            </div>
+            <div class="hm-btn-row">
+              <button type="button" id="hm-btn-save-provider" class="hm-btn hm-btn-accent">保存渠道</button>
+              <button type="button" id="hm-btn-cancel-provider" class="hm-btn hm-btn-secondary">取消</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 全局默认后台文本 API -->
+        <div class="hm-card">
+          <div class="hm-card-title">全局默认后台文本 API（一键兜底）</div>
+          <div class="hm-muted">
+            下方任意文本槽位（快速评估 / 异步抽取 / 深度巩固）留空渠道或模型时，将自动继承此处默认配置。
+          </div>
+          <div class="hm-field">
+            <label for="hm-default-text-provider">默认后台渠道</label>
+            <select id="hm-default-text-provider" class="hm-select"></select>
+          </div>
+          <div class="hm-field">
+            <label for="hm-default-text-model">默认后台模型名称</label>
+            <input type="text" id="hm-default-text-model" class="hm-input" placeholder="例如：Qwen/Qwen2.5-7B-Instruct 或 gemini-2.5-flash" />
+          </div>
+        </div>
+
+        <!-- 5 大功能槽位独立绑定 -->
+        <div class="hm-card">
+          <div class="hm-card-title">5 大功能槽位路由（Module Routing）</div>
+
+          <!-- 槽位 0: Quick Evaluator -->
+          <div class="hm-slot-card">
+            <div class="hm-slot-head">
+              <label class="hm-switch-label" for="hm-slot-quickEvaluator-enabled">
+                <input type="checkbox" id="hm-slot-quickEvaluator-enabled" class="hm-checkbox" />
+                <strong>0. 生成前快速情绪与姿态评估（可选，关则纯本地 0ms 规则）</strong>
+              </label>
+            </div>
+            <div class="hm-field">
+              <label for="hm-slot-quickEvaluator-provider">绑定渠道（留空继承全局默认）</label>
+              <select id="hm-slot-quickEvaluator-provider" class="hm-select"></select>
+            </div>
+            <div class="hm-field">
+              <label for="hm-slot-quickEvaluator-model">模型名称（留空继承全局默认）</label>
+              <input type="text" id="hm-slot-quickEvaluator-model" class="hm-input" placeholder="推荐极速小模型：Qwen/Qwen2.5-7B-Instruct" />
+            </div>
+            <div class="hm-slot-footer">
+              <div class="hm-field-inline">
+                <label for="hm-slot-quickEvaluator-timeout">超时(秒)</label>
+                <input type="number" id="hm-slot-quickEvaluator-timeout" class="hm-input hm-input-sm" min="1" max="30" value="3" />
+              </div>
+              <button type="button" id="hm-slot-quickEvaluator-test" class="hm-btn hm-btn-secondary">测试连通性</button>
+            </div>
+            <div id="hm-slot-quickEvaluator-result" class="hm-probe-result hm-hidden"></div>
+          </div>
+
+          <!-- 槽位 1: Embedding -->
+          <div class="hm-slot-card">
+            <div class="hm-slot-head">
+              <label class="hm-switch-label" for="hm-slot-embedding-enabled">
+                <input type="checkbox" id="hm-slot-embedding-enabled" class="hm-checkbox" />
+                <strong>1. 向量检索（Embedding）</strong>
+              </label>
+            </div>
+            <div class="hm-field">
+              <label for="hm-slot-embedding-provider">绑定渠道</label>
+              <select id="hm-slot-embedding-provider" class="hm-select"></select>
+            </div>
+            <div class="hm-field">
+              <label for="hm-slot-embedding-model">模型名称</label>
+              <input type="text" id="hm-slot-embedding-model" class="hm-input" placeholder="例如：BAAI/bge-m3" />
+            </div>
+            <div class="hm-slot-footer">
+              <div class="hm-field-inline">
+                <label for="hm-slot-embedding-timeout">超时(秒)</label>
+                <input type="number" id="hm-slot-embedding-timeout" class="hm-input hm-input-sm" min="1" max="300" value="15" />
+              </div>
+              <button type="button" id="hm-slot-embedding-test" class="hm-btn hm-btn-secondary">测试连通性</button>
+            </div>
+            <div id="hm-slot-embedding-result" class="hm-probe-result hm-hidden"></div>
+          </div>
+
+          <!-- 槽位 2: Reranker -->
+          <div class="hm-slot-card">
+            <div class="hm-slot-head">
+              <label class="hm-switch-label" for="hm-slot-reranker-enabled">
+                <input type="checkbox" id="hm-slot-reranker-enabled" class="hm-checkbox" />
+                <strong>2. 记忆精排监督（Reranker）</strong>
+              </label>
+            </div>
+            <div class="hm-field">
+              <label for="hm-slot-reranker-provider">绑定渠道</label>
+              <select id="hm-slot-reranker-provider" class="hm-select"></select>
+            </div>
+            <div class="hm-field">
+              <label for="hm-slot-reranker-model">模型名称</label>
+              <input type="text" id="hm-slot-reranker-model" class="hm-input" placeholder="例如：BAAI/bge-reranker-v2-m3" />
+            </div>
+            <div class="hm-slot-footer">
+              <div class="hm-field-inline">
+                <label for="hm-slot-reranker-timeout">超时(秒)</label>
+                <input type="number" id="hm-slot-reranker-timeout" class="hm-input hm-input-sm" min="1" max="300" value="15" />
+              </div>
+              <button type="button" id="hm-slot-reranker-test" class="hm-btn hm-btn-secondary">测试连通性</button>
+            </div>
+            <div id="hm-slot-reranker-result" class="hm-probe-result hm-hidden"></div>
+          </div>
+
+          <!-- 槽位 3: Fast Extractor -->
+          <div class="hm-slot-card">
+            <div class="hm-slot-head">
+              <label class="hm-switch-label" for="hm-slot-fastExtractor-enabled">
+                <input type="checkbox" id="hm-slot-fastExtractor-enabled" class="hm-checkbox" />
+                <strong>3. 每轮异步维护（Fast Extractor）</strong>
+              </label>
+            </div>
+            <div class="hm-field">
+              <label for="hm-slot-fastExtractor-provider">绑定渠道（留空继承全局默认）</label>
+              <select id="hm-slot-fastExtractor-provider" class="hm-select"></select>
+            </div>
+            <div class="hm-field">
+              <label for="hm-slot-fastExtractor-model">模型名称（留空继承全局默认）</label>
+              <input type="text" id="hm-slot-fastExtractor-model" class="hm-input" placeholder="例如：Qwen/Qwen2.5-7B-Instruct 或 gemini-2.5-flash" />
+            </div>
+            <div class="hm-slot-footer">
+              <div class="hm-field-inline">
+                <label for="hm-slot-fastExtractor-timeout">超时(秒)</label>
+                <input type="number" id="hm-slot-fastExtractor-timeout" class="hm-input hm-input-sm" min="1" max="300" value="20" />
+              </div>
+              <button type="button" id="hm-slot-fastExtractor-test" class="hm-btn hm-btn-secondary">测试连通性</button>
+            </div>
+            <div id="hm-slot-fastExtractor-result" class="hm-probe-result hm-hidden"></div>
+          </div>
+
+          <!-- 槽位 4: Deep Consolidator -->
+          <div class="hm-slot-card">
+            <div class="hm-slot-head">
+              <label class="hm-switch-label" for="hm-slot-deepConsolidator-enabled">
+                <input type="checkbox" id="hm-slot-deepConsolidator-enabled" class="hm-checkbox" />
+                <strong>4. 睡眠期深度巩固（Deep Consolidator）</strong>
+              </label>
+            </div>
+            <label class="hm-switch-label hm-reuse-toggle" for="hm-slot-deepConsolidator-reuse">
+              <input type="checkbox" id="hm-slot-deepConsolidator-reuse" class="hm-checkbox" checked />
+              <span>默认复用「每轮异步维护」的渠道与模型</span>
+            </label>
+            <div class="hm-field">
+              <label for="hm-slot-deepConsolidator-provider">绑定渠道（留空继承全局默认）</label>
+              <select id="hm-slot-deepConsolidator-provider" class="hm-select"></select>
+            </div>
+            <div class="hm-field">
+              <label for="hm-slot-deepConsolidator-model">模型名称（留空继承全局默认）</label>
+              <input type="text" id="hm-slot-deepConsolidator-model" class="hm-input" placeholder="例如：deepseek-ai/DeepSeek-V3" />
+            </div>
+            <div class="hm-slot-footer">
+              <div class="hm-field-inline">
+                <label for="hm-slot-deepConsolidator-timeout">超时(秒)</label>
+                <input type="number" id="hm-slot-deepConsolidator-timeout" class="hm-input hm-input-sm" min="1" max="300" value="45" />
+              </div>
+              <button type="button" id="hm-slot-deepConsolidator-test" class="hm-btn hm-btn-secondary">测试连通性</button>
+            </div>
+            <div id="hm-slot-deepConsolidator-result" class="hm-probe-result hm-hidden"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>

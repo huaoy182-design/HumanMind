@@ -1,0 +1,13 @@
+{
+  "name": "humanmind-st-extension",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "HumanMind 类人记忆与动态情绪引擎（SillyTavern 纯前端扩展，package.json 仅用于本地 Vitest 单元测试）",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  }
+}
