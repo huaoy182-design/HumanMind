@@ -756,7 +756,7 @@
   position: fixed;
   right: 12px;
   bottom: 72px;
-  z-index: 9990;
+  z-index: 2147483000;
   font-family: inherit;
   color: var(--SmartThemeBodyColor, #e5e7eb);
   box-sizing: border-box;

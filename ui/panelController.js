@@ -133,7 +133,8 @@ function buildSimulatedTimestampForHour(hour, baseMs = null) {
  * @property {(listener: (snapshot: Record<string, any>) => void) => () => void} subscribeRuntime
  * @property {() => Promise<{ ok: boolean, message: string, state?: import('../core/schema.js').HumanMindState }>} runManualSleepConsolidation
  * @property {(options?: { force?: boolean }) => Promise<{ ok: boolean, skipped?: boolean, source?: 'llm' | 'local', message: string, state?: import('../core/schema.js').HumanMindState }>} bootstrapCharacterFromWorldInfo
- * @property {(mutator: (draft: import('../core/schema.js').HumanMindState) => import('../core/schema.js').HumanMindState | void) => Promise<{ ok: boolean, state?: import('../core/schema.js').HumanMindState, error?: string }>} updateStateFromDebug
+ * @property {(mutator: (draft: import('../core/schema.js').HumanMindState) => import('../core/schema.js').HumanMindState | void, sessionKeyOverride?: string) => Promise<{ ok: boolean, state?: import('../core/schema.js').HumanMindState, error?: string }>} updateStateFromDebug
+ * @property {() => Promise<void>} refreshActiveSession
  * @property {() => Promise<import('../core/schema.js').HumanMindSettings>} reloadSettings
  * @property {(nextSettings: unknown) => Promise<import('../core/schema.js').HumanMindSettings>} saveAndReloadSettings
  * @property {() => Promise<{ ok: boolean, state?: import('../core/schema.js').HumanMindState, error?: string }>} resetActiveSession
@@ -231,7 +232,7 @@ export async function mountHumanMindPanel(controller) {
   let htmlText = '';
   try {
     const templateUrl = new URL('./panel.html', import.meta.url).href;
-    const response = await fetch(templateUrl);
+    const response = await fetch(templateUrl, { cache: 'no-cache' });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
@@ -2122,8 +2123,12 @@ export async function mountHumanMindPanel(controller) {
 }
 
 /**
- * 挂载全局悬浮窗按钮与「一角色一独立面板」进度查看浮窗。
- * 挂在 `document.body` 上，即使酒馆侧边「扩展设置」抽屉折叠，也能一键随时切换查看任意角色的独立进度。
+ * 挂载全局悬浮窗按钮与「一角色一独立沙盒面板」浮窗。
+ * 1. 直接挂载在 `document.body`（高 z-index），不依赖酒馆侧栏抽屉是否展开；
+ * 2. 每次打开或切换角色自动同步当前活跃角色，支持在浮窗内切换查看任意已持久化角色的独立进度；
+ * 3. 浮窗内角色内容与「沙盒调试」完全一致：动态情绪与防线仪表盘、时空覆写与实时滑块、
+ *    双向 6 维人格/人设锚点/信号覆写/实时博弈立场、透视区（注入 Prompt/Token/召回/压抑门控/活跃事实），
+ *    且所有滑块修改实时持久化到当前所选角色自己的独立 IndexedDB 会话。
  *
  * @param {HumanMindPanelController} controller
  */
@@ -2138,76 +2143,549 @@ export function mountFloatingProgressWidget(controller) {
   const floatRoot = el('div', 'hm-float-root');
   const fabBtn = el('button', 'hm-float-fab');
   fabBtn.type = 'button';
-  fabBtn.setAttribute('aria-label', '打开 HumanMind 角色进度悬浮窗');
+  fabBtn.setAttribute('aria-label', '打开 HumanMind 角色独立悬浮面板');
 
   const fabDot = el('span', 'hm-float-dot');
-  const fabLabel = el('span', '', 'HumanMind 角色进度');
+  const fabLabel = el('span', '', 'HumanMind 角色面板');
   fabBtn.appendChild(fabDot);
   fabBtn.appendChild(fabLabel);
 
   const drawer = el('div', 'hm-float-drawer hm-hidden');
   drawer.setAttribute('role', 'dialog');
-  drawer.setAttribute('aria-label', 'HumanMind 角色独立进度面板');
+  drawer.setAttribute('aria-label', 'HumanMind 角色独立沙盒面板');
 
+  // 顶部标题栏
   const header = el('div', 'hm-float-header');
-  header.appendChild(el('span', 'hm-float-title', '角色独立进度面板'));
+  const titleWrap = el('div', 'hm-title-wrap');
+  titleWrap.appendChild(el('span', 'hm-float-title', 'HumanMind 角色独立面板'));
+  const floatStageBadge = el('span', 'hm-badge hm-badge-accent', '陌生期');
+  titleWrap.appendChild(floatStageBadge);
+  header.appendChild(titleWrap);
+
   const closeBtn = el('button', 'hm-float-close', '×');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', '关闭悬浮窗');
   header.appendChild(closeBtn);
   drawer.appendChild(header);
 
+  // 角色切换栏（一角色一面板）
+  const selectorCard = el('div', 'hm-card');
   const selectorWrap = el('div', 'hm-field');
-  selectorWrap.appendChild(el('label', 'hm-muted', '切换查看角色独立面板（每角色/会话严格隔离）'));
+  selectorWrap.appendChild(el('label', 'hm-muted', '当前查看角色（每个角色/会话独立面板，互不串联）'));
   const sessionSelect = /** @type {HTMLSelectElement} */ (el('select', 'hm-select'));
   selectorWrap.appendChild(sessionSelect);
-  drawer.appendChild(selectorWrap);
+  selectorCard.appendChild(selectorWrap);
 
-  const bodyContainer = el('div', 'hm-gauges');
-  drawer.appendChild(bodyContainer);
-
-  const actionRow = el('div', 'hm-btn-row');
+  const topActionRow = el('div', 'hm-btn-row');
   const btnBackCurrent = el('button', 'hm-btn hm-btn-secondary hm-btn-sm', '切回当前角色');
   btnBackCurrent.type = 'button';
   const btnSyncWorld = el('button', 'hm-btn hm-btn-accent hm-btn-sm', '读取世界书完善');
   btnSyncWorld.type = 'button';
-  const btnOpenFull = el('button', 'hm-btn hm-btn-secondary hm-btn-sm', '完整面板');
-  btnOpenFull.type = 'button';
-  actionRow.appendChild(btnBackCurrent);
-  actionRow.appendChild(btnSyncWorld);
-  actionRow.appendChild(btnOpenFull);
-  drawer.appendChild(actionRow);
+  const btnRefreshFloat = el('button', 'hm-btn hm-btn-secondary hm-btn-sm', '刷新状态');
+  btnRefreshFloat.type = 'button';
+  topActionRow.appendChild(btnBackCurrent);
+  topActionRow.appendChild(btnSyncWorld);
+  topActionRow.appendChild(btnRefreshFloat);
+  selectorCard.appendChild(topActionRow);
 
-  const floatStatus = el('div', 'hm-muted', '');
-  drawer.appendChild(floatStatus);
+  const floatStatus = el('div', 'hm-status-bar', 'HumanMind 悬浮面板已就绪');
+  selectorCard.appendChild(floatStatus);
+  drawer.appendChild(selectorCard);
+
+  // ==================== 卡片 1：动态情绪与心理防线（与沙盒调试一致） ====================
+  const dashCard = el('div', 'hm-card');
+  const dashHead = el('div', 'hm-card-header');
+  dashHead.appendChild(el('span', 'hm-card-title', '动态情绪与心理防线'));
+  const dashSessionTag = el('span', 'hm-muted hm-mono', '');
+  dashHead.appendChild(dashSessionTag);
+  dashCard.appendChild(dashHead);
+
+  const inhibCard = el('div', 'hm-inhibition-highlight');
+  const inhibRow = el('div', 'hm-inhibition-row');
+  inhibRow.appendChild(el('span', 'hm-inhibition-label', '当前抑制阈值 (Inhibition Threshold)'));
+  const inhibValEl = el('strong', 'hm-inhibition-value', '0.70');
+  inhibRow.appendChild(inhibValEl);
+  const inhibMeter = el('div', 'hm-meter hm-meter-lg');
+  const inhibBar = el('div', 'hm-meter-fill hm-fill-inhibition');
+  inhibMeter.appendChild(inhibBar);
+  const inhibBreakdown = el('div', 'hm-breakdown-text', '');
+  inhibCard.appendChild(inhibRow);
+  inhibCard.appendChild(inhibMeter);
+  inhibCard.appendChild(inhibBreakdown);
+  dashCard.appendChild(inhibCard);
+
+  const gaugesWrap = el('div', 'hm-gauges');
+  /** @param {string} label @param {string} fillCls */
+  const createLiveGauge = (label, fillCls) => {
+    const item = el('div', 'hm-gauge-item');
+    const head = el('div', 'hm-gauge-head');
+    head.appendChild(el('span', '', label));
+    const valNode = el('span', 'hm-mono', '0.00');
+    head.appendChild(valNode);
+    const meter = el('div', 'hm-meter');
+    const bar = el('div', `hm-meter-fill ${fillCls}`);
+    meter.appendChild(bar);
+    item.appendChild(head);
+    item.appendChild(meter);
+    return { item, valNode, bar };
+  };
+
+  const fGaugeValence = createLiveGauge('愉悦度 Valence（低落 ~ 愉悦）', 'hm-fill-valence');
+  const fGaugeArousal = createLiveGauge('唤醒度 Arousal（平静 ~ 上头）', 'hm-fill-arousal');
+  const fGaugeVuln = createLiveGauge('脆弱度 Vulnerability（坚硬 ~ 心软）', 'hm-fill-vuln');
+  const fGaugeAnger = createLiveGauge('怒气/烦躁 Anger（平和 ~ 破防发火）', 'hm-fill-anger');
+  const fGaugeEnergy = createLiveGauge('精力 Energy（疲惫 ~ 充沛）', 'hm-fill-energy');
+  const fGaugeIntimacy = createLiveGauge('亲密度 Intimacy', 'hm-fill-intimacy');
+  const fGaugeSigWarmth = createLiveGauge('对方热情', 'hm-fill-valence');
+  const fGaugeSigCaution = createLiveGauge('对方谨慎', 'hm-fill-arousal');
+
+  gaugesWrap.appendChild(fGaugeValence.item);
+  gaugesWrap.appendChild(fGaugeArousal.item);
+  gaugesWrap.appendChild(fGaugeVuln.item);
+  gaugesWrap.appendChild(fGaugeAnger.item);
+  gaugesWrap.appendChild(fGaugeEnergy.item);
+  gaugesWrap.appendChild(fGaugeIntimacy.item);
+  const sigGaugeGrid = el('div', 'hm-grid-2');
+  sigGaugeGrid.appendChild(fGaugeSigWarmth.item);
+  sigGaugeGrid.appendChild(fGaugeSigCaution.item);
+  gaugesWrap.appendChild(sigGaugeGrid);
+  dashCard.appendChild(gaugesWrap);
+  drawer.appendChild(dashCard);
+
+  // ==================== 卡片 2：时空覆写与实时情绪沙盒 ====================
+  const sandboxCard = el('div', 'hm-card');
+  const sandboxHead = el('div', 'hm-card-header');
+  sandboxHead.appendChild(el('span', 'hm-card-title', '时空覆写与实时情绪沙盒'));
+  const fTimeLabel = el('span', 'hm-muted hm-mono', '真实时钟');
+  sandboxHead.appendChild(fTimeLabel);
+  sandboxCard.appendChild(sandboxHead);
+
+  const timeControls = el('div', 'hm-time-controls');
+  const timeToggleLabel = el('label', 'hm-switch-label');
+  const fTimeOverride = /** @type {HTMLInputElement} */ (el('input', 'hm-checkbox'));
+  fTimeOverride.type = 'checkbox';
+  timeToggleLabel.appendChild(fTimeOverride);
+  timeToggleLabel.appendChild(el('span', '', '启用模拟时间覆写'));
+  timeControls.appendChild(timeToggleLabel);
+
+  const timeBtnRow = el('div', 'hm-btn-row');
+  const fBtnDay = el('button', 'hm-btn hm-btn-secondary', '白天 14:00');
+  fBtnDay.type = 'button';
+  const fBtnNight = el('button', 'hm-btn hm-btn-secondary', '深夜 02:00');
+  fBtnNight.type = 'button';
+  const fHourSelect = /** @type {HTMLSelectElement} */ (el('select', 'hm-select hm-select-compact'));
+  for (let h = 0; h < 24; h += 1) {
+    const opt = document.createElement('option');
+    opt.value = String(h);
+    opt.textContent = `${String(h).padStart(2, '0')}:00`;
+    fHourSelect.appendChild(opt);
+  }
+  timeBtnRow.appendChild(fBtnDay);
+  timeBtnRow.appendChild(fBtnNight);
+  timeBtnRow.appendChild(fHourSelect);
+  timeControls.appendChild(timeBtnRow);
+  sandboxCard.appendChild(timeControls);
+
+  /**
+   * 创建沙盒滑块行。
+   * @param {string} label
+   * @param {number} min
+   * @param {number} max
+   * @param {number} step
+   */
+  const createRangeRow = (label, min, max, step) => {
+    const row = el('div', 'hm-slider-row');
+    const head = el('div', 'hm-slider-head');
+    head.appendChild(el('label', '', label));
+    const valEl = el('span', 'hm-mono', '0.00');
+    head.appendChild(valEl);
+    const input = /** @type {HTMLInputElement} */ (el('input', 'hm-range'));
+    input.type = 'range';
+    input.min = String(min);
+    input.max = String(max);
+    input.step = String(step);
+    row.appendChild(head);
+    row.appendChild(input);
+    return { row, input, valEl };
+  };
+
+  const moodSlidersGroup = el('div', 'hm-slider-group');
+  const fSlValence = createRangeRow('愉悦度 Valence', -1, 1, 0.05);
+  const fSlArousal = createRangeRow('唤醒度 Arousal', 0, 1, 0.05);
+  const fSlVuln = createRangeRow('脆弱度 Vulnerability', 0, 1, 0.05);
+  const fSlAnger = createRangeRow('怒气值 Anger', 0, 1, 0.05);
+  const fSlEnergy = createRangeRow('精力 Energy', 0, 1, 0.05);
+  const fSlIntimacy = createRangeRow('亲密度 Intimacy', 0, 1, 0.02);
+  for (const s of [fSlValence, fSlArousal, fSlVuln, fSlAnger, fSlEnergy, fSlIntimacy]) {
+    moodSlidersGroup.appendChild(s.row);
+  }
+  sandboxCard.appendChild(moodSlidersGroup);
+
+  const fBtnEncourage = el('button', 'hm-btn hm-btn-accent hm-btn-full', '模拟「低落期被温暖鼓舞」情绪冲击');
+  fBtnEncourage.type = 'button';
+  sandboxCard.appendChild(fBtnEncourage);
+  drawer.appendChild(sandboxCard);
+
+  // ==================== 折叠区 3：双向 6 维人格、人设锚点与实时博弈姿态 ====================
+  const personaDetails = el('details', 'hm-details');
+  personaDetails.appendChild(el('summary', 'hm-details-summary', '双向 6 维人格、人设锚点与连续博弈姿态'));
+  const personaBody = el('div', 'hm-details-body');
+
+  const selfBlock = el('div', 'hm-subblock');
+  selfBlock.appendChild(el('div', 'hm-subtitle', '角色自我模型（self_model）'));
+  const fSelfSliders = {
+    warmth: createRangeRow('温暖度 warmth（0 高冷慢热 ~ 1 热情外露）', 0, 1, 0.05),
+    reactivity: createRangeRow('易怒/敏感 reactivity（0 钝感平稳 ~ 1 暴躁敏感）', 0, 1, 0.05),
+    dominance: createRangeRow('主导性 dominance（0 顺从退让 ~ 1 强势主导）', 0, 1, 0.05),
+    guard: createRangeRow('防备心 guard（0 低设防 ~ 1 高防备克制）', 0, 1, 0.05),
+    empathy: createRangeRow('共情/心软度 empathy（0 冷硬 ~ 1 易心软消气快）', 0, 1, 0.05),
+    expressiveness: createRangeRow('外露度 expressiveness（0 口是心非 ~ 1 直球坦诚）', 0, 1, 0.05),
+  };
+  for (const s of Object.values(fSelfSliders)) {
+    selfBlock.appendChild(s.row);
+  }
+  const fSlIntent = createRangeRow('亲近意图 approachIntent（-1 疏远 ~ +1 主动亲近）', -1, 1, 0.05);
+  selfBlock.appendChild(fSlIntent.row);
+
+  /** @param {string} label @param {string} placeholder */
+  const createTextField = (label, placeholder) => {
+    const wrap = el('div', 'hm-field');
+    wrap.appendChild(el('label', '', label));
+    const input = /** @type {HTMLInputElement} */ (el('input', 'hm-input'));
+    input.type = 'text';
+    input.placeholder = placeholder;
+    wrap.appendChild(input);
+    return { wrap, input };
+  };
+
+  const fAwareness = createTextField('一阶自我认知（selfAwareness）', '知道自己有时嘴硬或防备心重');
+  const fMirror = createTextField('二阶镜像自我认知（我认为对方眼中的我）', '对方大概觉得我表面冷静');
+  const fValues = createTextField('静态核心价值观（逗号分隔）', '重承诺, 尊重边界');
+  const fSpeech = createTextField('语言风格底色（speechStyle）', '简短克制，偶尔吐槽');
+  selfBlock.appendChild(fAwareness.wrap);
+  selfBlock.appendChild(fMirror.wrap);
+  selfBlock.appendChild(fValues.wrap);
+  selfBlock.appendChild(fSpeech.wrap);
+
+  const sleepGrid = el('div', 'hm-grid-2');
+  const sleepStartWrap = el('div', 'hm-field');
+  sleepStartWrap.appendChild(el('label', '', '深夜窗口起始小时'));
+  const fSleepStart = /** @type {HTMLInputElement} */ (el('input', 'hm-input'));
+  fSleepStart.type = 'number';
+  fSleepStart.min = '0';
+  fSleepStart.max = '23';
+  sleepStartWrap.appendChild(fSleepStart);
+
+  const sleepEndWrap = el('div', 'hm-field');
+  sleepEndWrap.appendChild(el('label', '', '深夜窗口结束小时'));
+  const fSleepEnd = /** @type {HTMLInputElement} */ (el('input', 'hm-input'));
+  fSleepEnd.type = 'number';
+  fSleepEnd.min = '0';
+  fSleepEnd.max = '23';
+  sleepEndWrap.appendChild(fSleepEnd);
+
+  sleepGrid.appendChild(sleepStartWrap);
+  sleepGrid.appendChild(sleepEndWrap);
+  selfBlock.appendChild(sleepGrid);
+  personaBody.appendChild(selfBlock);
+
+  const userBlock = el('div', 'hm-subblock');
+  userBlock.appendChild(el('div', 'hm-subtitle', '对方画像（user_model）与当轮姿态信号覆写'));
+  const fUserSliders = {
+    warmth: createRangeRow('对方温暖度 warmth', 0, 1, 0.05),
+    reactivity: createRangeRow('对方易怒/敏感度 reactivity', 0, 1, 0.05),
+    dominance: createRangeRow('对方主导性 dominance', 0, 1, 0.05),
+    guard: createRangeRow('对方防备度 guard', 0, 1, 0.05),
+    empathy: createRangeRow('对方共情度 empathy', 0, 1, 0.05),
+    expressiveness: createRangeRow('对方外露度 expressiveness', 0, 1, 0.05),
+  };
+  for (const s of Object.values(fUserSliders)) {
+    userBlock.appendChild(s.row);
+  }
+  const fSigSliders = {
+    userWarmth: createRangeRow('信号·对方热情 userWarmth', 0, 1, 0.05),
+    userCaution: createRangeRow('信号·对方谨慎 userCaution', 0, 1, 0.05),
+    friction: createRangeRow('信号·对话摩擦 friction', 0, 1, 0.05),
+    emotionalSupply: createRangeRow('信号·情绪供给 emotionalSupply', -1, 1, 0.05),
+  };
+  for (const s of Object.values(fSigSliders)) {
+    userBlock.appendChild(s.row);
+  }
+  personaBody.appendChild(userBlock);
+
+  const stanceBlock = el('div', 'hm-subblock');
+  stanceBlock.appendChild(el('div', 'hm-subtitle', '实时博弈立场预览（interactionStance）'));
+  const fStanceBars = el('div', 'hm-stance-bars');
+  const fStanceGuidance = el('div', 'hm-guidance-box');
+  stanceBlock.appendChild(fStanceBars);
+  stanceBlock.appendChild(fStanceGuidance);
+  personaBody.appendChild(stanceBlock);
+
+  personaDetails.appendChild(personaBody);
+  drawer.appendChild(personaDetails);
+
+  // ==================== 折叠区 4：透视区（注入 Prompt / 召回 / 压抑门控 / 活跃设定） ====================
+  const inspectDetails = el('details', 'hm-details');
+  inspectDetails.appendChild(el('summary', 'hm-details-summary', '透视区：注入提示词 / 记忆召回 / 压抑门控 / 活跃设定'));
+  const inspectBody = el('div', 'hm-details-body');
+
+  const promptBlock = el('div', 'hm-subblock');
+  const promptHead = el('div', 'hm-card-header');
+  promptHead.appendChild(el('span', 'hm-subtitle', '上一轮实际注入的隐式 Prompt'));
+  const fPromptMeta = el('span', 'hm-muted hm-mono', '尚未触发生成');
+  promptHead.appendChild(fPromptMeta);
+  const fPromptText = el('pre', 'hm-code-box', '（发送消息后在此查看该角色本轮实际注入的隐式心理与记忆块）');
+  promptBlock.appendChild(promptHead);
+  promptBlock.appendChild(fPromptText);
+  inspectBody.appendChild(promptBlock);
+
+  const retrievalBlock = el('div', 'hm-subblock');
+  retrievalBlock.appendChild(el('div', 'hm-subtitle', '本次召回的清晰 / 模糊记忆与图谱联想路径'));
+  const fRetrievalBox = el('div', 'hm-list-box hm-muted', '暂无检索轨迹');
+  retrievalBlock.appendChild(fRetrievalBox);
+  inspectBody.appendChild(retrievalBlock);
+
+  const suppressedBlock = el('div', 'hm-subblock');
+  suppressedBlock.appendChild(el('div', 'hm-subtitle', '隐性压抑记忆门控状态（已解锁 vs 锁闭）'));
+  const fSuppressedBox = el('div', 'hm-list-box hm-muted', '暂无隐性记忆');
+  suppressedBlock.appendChild(fSuppressedBox);
+  inspectBody.appendChild(suppressedBlock);
+
+  const factsBlock = el('div', 'hm-subblock');
+  factsBlock.appendChild(el('div', 'hm-subtitle', '该角色防打脸设定与对方事实速览'));
+  const fFactsBox = el('div', 'hm-list-box hm-muted', '暂无活跃设定');
+  factsBlock.appendChild(fFactsBox);
+  inspectBody.appendChild(factsBlock);
+
+  inspectDetails.appendChild(inspectBody);
+  drawer.appendChild(inspectDetails);
+
+  // 底部快捷跳转完整扩展面板
+  const bottomBtn = el('button', 'hm-btn hm-btn-secondary hm-btn-full', '定位到侧栏完整设置 / 记忆库 / API 路由');
+  bottomBtn.type = 'button';
+  drawer.appendChild(bottomBtn);
 
   floatRoot.appendChild(drawer);
   floatRoot.appendChild(fabBtn);
   document.body.appendChild(floatRoot);
 
+  // ==================== 悬浮窗独立状态管理（一角色一面板） ====================
   let isOpen = false;
   /** @type {string | null} */
   let inspectedSessionKey = null;
+  let floatDraftState = createDefaultState();
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let floatSliderTimer = null;
 
   /**
-   * 渲染进度条辅助函数。
-   * @param {string} label
-   * @param {string} valText
-   * @param {number} pct
-   * @param {string} fillCls
+   * 仅更新仪表盘、博弈立场与压抑门控预览（0ms 响应滑块拖动）。
+   * @param {import('../core/schema.js').HumanMindState} state
+   * @param {import('../core/schema.js').HumanMindSettings} settings
    */
-  const makeMiniGauge = (label, valText, pct, fillCls) => {
-    const item = el('div', 'hm-gauge-item');
-    const head = el('div', 'hm-gauge-head');
-    head.appendChild(el('span', '', label));
-    head.appendChild(el('span', 'hm-mono', valText));
-    const meter = el('div', 'hm-meter');
-    const fill = el('div', `hm-meter-fill ${fillCls}`);
-    fill.style.width = `${Math.round(clamp(pct, 0, 100, 0))}%`;
-    meter.appendChild(fill);
-    item.appendChild(head);
-    item.appendChild(meter);
-    return item;
+  const renderFloatLiveMetrics = (state, settings) => {
+    const effectiveDate = controller.getEffectiveDate(settings);
+    const inhibReport = calculateInhibitionThreshold(state, effectiveDate);
+    const evalReport = evaluateSuppressedMemories(state, effectiveDate);
+    const stance = computeInteractionStance(state, state.lastSignals, evalReport);
+
+    const stageText = STAGE_LABELS[state.relationship.stage] || state.relationship.stage;
+    floatStageBadge.textContent = `${stageText} (${fmt2(state.relationship.intimacy)})`;
+    dashSessionTag.textContent = inspectedSessionKey || '预览模式';
+
+    inhibValEl.textContent = fmt2(inhibReport.inhibitionThreshold);
+    inhibBar.style.width = `${Math.round(inhibReport.inhibitionThreshold * 100)}%`;
+    inhibCard.classList.toggle('hm-inhibition-low', inhibReport.inhibitionThreshold <= 0.35);
+
+    const bd = inhibReport.breakdown;
+    const periodLabel = bd.isLateNight ? '深夜低防线' : '白天全额防线';
+    inhibBreakdown.textContent =
+      `基础 ${fmt2(bd.baseDefense)} ｜ 昼夜 -${fmt2(bd.circadianDiscount)}（${String(bd.hour).padStart(2, '0')}:00 ${periodLabel} · 窗口 ${bd.sleepWindow}） ｜ 脆弱 -${fmt2(bd.vulnerabilityDiscount)} ｜ 唤醒 -${fmt2(bd.arousalDiscount)} ｜ 怒气 -${fmt2(bd.angerDiscount)} ｜ 疲惫 -${fmt2(bd.energyDiscount)}`;
+
+    fGaugeValence.valNode.textContent = fmt2(state.mood.valence);
+    fGaugeValence.bar.style.width = `${clamp(Math.round(((state.mood.valence + 1) / 2) * 100), 0, 100, 50)}%`;
+    fGaugeArousal.valNode.textContent = fmt2(state.mood.arousal);
+    fGaugeArousal.bar.style.width = `${Math.round(state.mood.arousal * 100)}%`;
+    fGaugeVuln.valNode.textContent = fmt2(state.mood.vulnerability);
+    fGaugeVuln.bar.style.width = `${Math.round(state.mood.vulnerability * 100)}%`;
+    fGaugeAnger.valNode.textContent = fmt2(state.mood.anger);
+    fGaugeAnger.bar.style.width = `${Math.round(state.mood.anger * 100)}%`;
+    fGaugeEnergy.valNode.textContent = fmt2(state.mood.energy);
+    fGaugeEnergy.bar.style.width = `${Math.round(state.mood.energy * 100)}%`;
+    fGaugeIntimacy.valNode.textContent = fmt2(state.relationship.intimacy);
+    fGaugeIntimacy.bar.style.width = `${Math.round(state.relationship.intimacy * 100)}%`;
+    fGaugeSigWarmth.valNode.textContent = fmt2(state.lastSignals.userWarmth);
+    fGaugeSigWarmth.bar.style.width = `${Math.round(state.lastSignals.userWarmth * 100)}%`;
+    fGaugeSigCaution.valNode.textContent = fmt2(state.lastSignals.userCaution);
+    fGaugeSigCaution.bar.style.width = `${Math.round(state.lastSignals.userCaution * 100)}%`;
+
+    const hh = String(effectiveDate.getHours()).padStart(2, '0');
+    const mm = String(effectiveDate.getMinutes()).padStart(2, '0');
+    fTimeLabel.textContent = settings.behavior.enableTimeOverride
+      ? `模拟时钟 ${hh}:${mm}`
+      : `真实时钟 ${hh}:${mm}`;
+    fTimeOverride.checked = settings.behavior.enableTimeOverride === true;
+    fHourSelect.value = String(effectiveDate.getHours());
+
+    // 博弈立场预览
+    clearChildren(fStanceBars);
+    for (const item of STANCE_LABELS) {
+      const value = clamp(stance.stanceVector[item.key], 0, 1, 0);
+      const g = createLiveGauge(item.label, 'hm-fill-stance');
+      g.valNode.textContent = fmt2(value);
+      g.bar.style.width = `${Math.round(value * 100)}%`;
+      fStanceBars.appendChild(g.item);
+    }
+    clearChildren(fStanceGuidance);
+    if (stance.guidanceLines.length === 0) {
+      fStanceGuidance.appendChild(el('div', 'hm-muted', '当前双方状态较均衡，无特殊博弈偏置引导。'));
+    } else {
+      for (const line of stance.guidanceLines) {
+        fStanceGuidance.appendChild(el('div', 'hm-guidance-line', line));
+      }
+    }
+
+    // 隐性压抑记忆门控
+    clearChildren(fSuppressedBox);
+    if (
+      evalReport.unlocked.length === 0 &&
+      evalReport.stillLocked.length === 0 &&
+      evalReport.aftermathHints.length === 0
+    ) {
+      fSuppressedBox.appendChild(el('div', 'hm-muted', '当前角色暂无隐性压抑记忆'));
+    } else {
+      for (const item of evalReport.unlocked) {
+        const row = el('div', 'hm-item-row');
+        const main = el('div', 'hm-item-main');
+        main.appendChild(el('span', 'hm-badge hm-badge-ok', '已解锁 · 允许流露'));
+        main.appendChild(el('div', '', item.content));
+        row.appendChild(main);
+        fSuppressedBox.appendChild(row);
+      }
+      for (const item of evalReport.stillLocked) {
+        const row = el('div', 'hm-item-row hm-item-outdated');
+        const main = el('div', 'hm-item-main');
+        main.appendChild(el('span', 'hm-badge hm-badge-warn', '锁闭中 · 绝不注入主模型'));
+        main.appendChild(el('div', '', item.content));
+        main.appendChild(
+          el(
+            'div',
+            'hm-muted',
+            `需亲密 >= ${fmt2(item.minIntimacy)} 且抑制 <= ${fmt2(item.requiredLowInhibition)}`,
+          ),
+        );
+        row.appendChild(main);
+        fSuppressedBox.appendChild(row);
+      }
+      for (const hint of evalReport.aftermathHints) {
+        fSuppressedBox.appendChild(el('div', 'hm-guidance-line', `【次日余波】${hint}`));
+      }
+    }
+
+    // 活跃防打脸设定与对方事实速览
+    clearChildren(fFactsBox);
+    const activeSelf = state.self_model.facts.filter((f) => f.status === FACT_STATUSES.ACTIVE);
+    const activeUser = state.user_model.facts.filter((f) => f.status === FACT_STATUSES.ACTIVE);
+    if (activeSelf.length === 0 && activeUser.length === 0) {
+      fFactsBox.appendChild(el('div', 'hm-muted', '暂无活跃设定（可点击上方「读取世界书完善」自动提取）'));
+    } else {
+      for (const f of activeSelf.slice(-8)) {
+        fFactsBox.appendChild(el('div', '', `[角色设定] ${f.key}：${f.value}`));
+      }
+      for (const f of activeUser.slice(-6)) {
+        fFactsBox.appendChild(el('div', 'hm-muted', `[对方事实] ${f.key}：${f.value}`));
+      }
+    }
+  };
+
+  /**
+   * 同步状态值到浮窗内所有滑块和输入框。
+   * @param {import('../core/schema.js').HumanMindState} state
+   */
+  const syncFloatControls = (state) => {
+    fSlValence.input.value = String(state.mood.valence);
+    fSlValence.valEl.textContent = fmt2(state.mood.valence);
+    fSlArousal.input.value = String(state.mood.arousal);
+    fSlArousal.valEl.textContent = fmt2(state.mood.arousal);
+    fSlVuln.input.value = String(state.mood.vulnerability);
+    fSlVuln.valEl.textContent = fmt2(state.mood.vulnerability);
+    fSlAnger.input.value = String(state.mood.anger);
+    fSlAnger.valEl.textContent = fmt2(state.mood.anger);
+    fSlEnergy.input.value = String(state.mood.energy);
+    fSlEnergy.valEl.textContent = fmt2(state.mood.energy);
+    fSlIntimacy.input.value = String(state.relationship.intimacy);
+    fSlIntimacy.valEl.textContent = fmt2(state.relationship.intimacy);
+
+    for (const [axis, ctrl] of Object.entries(fSelfSliders)) {
+      ctrl.input.value = String(state.self_model.traits[axis]);
+      ctrl.valEl.textContent = fmt2(state.self_model.traits[axis]);
+    }
+    fSlIntent.input.value = String(state.self_model.approachIntent);
+    fSlIntent.valEl.textContent = fmt2(state.self_model.approachIntent);
+
+    if (document.activeElement !== fAwareness.input) {
+      fAwareness.input.value = state.self_model.selfAwareness || '';
+    }
+    if (document.activeElement !== fMirror.input) {
+      fMirror.input.value = state.self_model.mirrorCognition?.perceivedSelfByUser || '';
+    }
+    if (document.activeElement !== fValues.input) {
+      fValues.input.value = (state.self_model.profile?.coreValues || []).join(', ');
+    }
+    if (document.activeElement !== fSpeech.input) {
+      fSpeech.input.value = state.self_model.profile?.speechStyle || '';
+    }
+    if (document.activeElement !== fSleepStart) {
+      fSleepStart.value = String(state.self_model.profile?.sleepSchedule?.lateNightStartHour ?? 23);
+    }
+    if (document.activeElement !== fSleepEnd) {
+      fSleepEnd.value = String(state.self_model.profile?.sleepSchedule?.lateNightEndHour ?? 5);
+    }
+
+    for (const [axis, ctrl] of Object.entries(fUserSliders)) {
+      ctrl.input.value = String(state.user_model.traits[axis]);
+      ctrl.valEl.textContent = fmt2(state.user_model.traits[axis]);
+    }
+    for (const [key, ctrl] of Object.entries(fSigSliders)) {
+      ctrl.input.value = String(state.lastSignals[key]);
+      ctrl.valEl.textContent = fmt2(state.lastSignals[key]);
+    }
+  };
+
+  /**
+   * 持久化悬浮窗对当前查看角色的修改（严格写入该角色自己的 sessionKey）。
+   * @param {(draft: import('../core/schema.js').HumanMindState) => void} mutator
+   * @param {boolean} [debounce=false]
+   */
+  const persistFloatMutation = (mutator, debounce = false) => {
+    const snap = controller.getRuntimeSnapshot();
+    const settings = normalizeSettings(snap.settings);
+    mutator(floatDraftState);
+    renderFloatLiveMetrics(floatDraftState, settings);
+
+    const targetKey = inspectedSessionKey;
+    if (!targetKey) {
+      floatStatus.textContent = '当前未打开角色聊天：仅本地沙盒预览';
+      return;
+    }
+
+    const runSave = () => {
+      controller.updateStateFromDebug((draft) => {
+        mutator(draft);
+        return draft;
+      }, targetKey);
+    };
+
+    if (!debounce) {
+      runSave();
+      return;
+    }
+    if (floatSliderTimer !== null) {
+      clearTimeout(floatSliderTimer);
+    }
+    floatSliderTimer = setTimeout(() => {
+      floatSliderTimer = null;
+      runSave();
+    }, 160);
   };
 
   const renderFloatingBody = async () => {
@@ -2215,14 +2693,15 @@ export function mountFloatingProgressWidget(controller) {
     const settings = normalizeSettings(snap.settings);
     const effectiveDate = controller.getEffectiveDate(settings);
 
-    // 1. 刷新悬浮按钮胶囊（始终跟随当前活跃聊天角色）
+    // 1. 始终刷新悬浮按钮胶囊（跟随当前活跃聊天角色）
     if (snap.activeIdentity && snap.activeState) {
       const activeInhib = calculateInhibitionThreshold(snap.activeState, effectiveDate);
-      const stageLabel = STAGE_LABELS[snap.activeState.relationship.stage] || snap.activeState.relationship.stage;
+      const stageLabel =
+        STAGE_LABELS[snap.activeState.relationship.stage] || snap.activeState.relationship.stage;
       fabLabel.textContent = `${snap.activeIdentity.characterName} · ${stageLabel} ${fmt2(snap.activeState.relationship.intimacy)}`;
       fabDot.classList.toggle('hm-float-dot-low', activeInhib.inhibitionThreshold <= 0.35);
     } else {
-      fabLabel.textContent = 'HumanMind 角色进度';
+      fabLabel.textContent = 'HumanMind 角色面板';
       fabDot.classList.remove('hm-float-dot-low');
     }
 
@@ -2230,7 +2709,7 @@ export function mountFloatingProgressWidget(controller) {
       return;
     }
 
-    // 2. 刷新所有已持久化角色会话下拉列表
+    // 2. 刷新全部角色会话列表（当前聊天角色永远排第一）
     const sessions =
       typeof controller.getPersistedSessions === 'function'
         ? await controller.getPersistedSessions()
@@ -2263,7 +2742,7 @@ export function mountFloatingProgressWidget(controller) {
     if (sessionSelect.options.length === 0) {
       const emptyOpt = document.createElement('option');
       emptyOpt.value = '';
-      emptyOpt.textContent = '暂无角色记录（打开角色聊天后自动生成）';
+      emptyOpt.textContent = '未打开角色聊天（预览模式）';
       sessionSelect.appendChild(emptyOpt);
     }
 
@@ -2274,108 +2753,74 @@ export function mountFloatingProgressWidget(controller) {
       sessionSelect.value = inspectedSessionKey;
     }
 
-    // 3. 加载目标角色的独立状态并渲染
-    clearChildren(bodyContainer);
-    let targetState = null;
+    // 3. 加载该角色独立状态
     if (inspectedSessionKey && inspectedSessionKey === activeKey && snap.activeState) {
-      targetState = normalizeState(snap.activeState);
+      floatDraftState = normalizeState(snap.activeState);
     } else if (inspectedSessionKey && typeof controller.getSessionStateByKey === 'function') {
-      targetState = normalizeState(await controller.getSessionStateByKey(inspectedSessionKey));
+      floatDraftState = normalizeState(await controller.getSessionStateByKey(inspectedSessionKey));
+    } else {
+      floatDraftState = createDefaultState();
     }
 
     btnSyncWorld.disabled = !activeKey || inspectedSessionKey !== activeKey;
+    floatStatus.textContent = snap.statusMessage || 'HumanMind 已就绪';
 
-    if (!targetState) {
-      bodyContainer.appendChild(el('div', 'hm-muted', '打开任意角色聊天后，此处将展示该角色专属的情绪、防线与记忆进度。'));
-      return;
-    }
+    syncFloatControls(floatDraftState);
+    renderFloatLiveMetrics(floatDraftState, settings);
 
-    const evalRes = evaluateSuppressedMemories(targetState, effectiveDate);
-    const stageText = STAGE_LABELS[targetState.relationship.stage] || targetState.relationship.stage;
+    // 4. 透视区：若当前查看的是活跃会话且有最近轨迹，展示完整 Prompt 与检索路径
+    const trace =
+      snap.lastDebugTrace && snap.lastDebugTrace.sessionKey === inspectedSessionKey
+        ? snap.lastDebugTrace
+        : null;
+    if (!trace) {
+      fPromptMeta.textContent =
+        inspectedSessionKey === activeKey ? '尚未触发本轮生成' : '非当前活跃会话（仅展示持久状态）';
+      fPromptText.textContent = '（向该角色发送一条消息触发拦截器后在此查看实际注入文本）';
+      clearChildren(fRetrievalBox);
+      fRetrievalBox.appendChild(el('div', 'hm-muted', '暂无本轮检索轨迹'));
+    } else {
+      const embTag = trace.usedEmbedding ? '向量' : '本地词法';
+      const rerankTag = trace.usedReranker ? '+精排' : '';
+      const quickTag = trace.usedQuickEvaluator ? ' · 快速语义评估' : '';
+      const estTokens = Number.isFinite(trace.estimatedTokens)
+        ? trace.estimatedTokens
+        : estimateTokenCount(trace.injectedPrompt || '');
+      fPromptMeta.textContent = `${trace.injectedChars}/${trace.maxChars} 字 · ~${estTokens} tokens · ${embTag}${rerankTag}${quickTag}`;
+      fPromptText.textContent = trace.injectedPrompt || '（本轮无注入内容）';
 
-    bodyContainer.appendChild(
-      makeMiniGauge(
-        `关系阶段：${stageText}`,
-        fmt2(targetState.relationship.intimacy),
-        targetState.relationship.intimacy * 100,
-        'hm-fill-intimacy',
-      ),
-    );
-    bodyContainer.appendChild(
-      makeMiniGauge(
-        `表达抑制阈值（${evalRes.breakdown.isLateNight ? '深夜低防线' : '白天防线'}）`,
-        fmt2(evalRes.inhibitionThreshold),
-        evalRes.inhibitionThreshold * 100,
-        'hm-fill-inhibition',
-      ),
-    );
-    bodyContainer.appendChild(
-      makeMiniGauge(
-        '愉悦度 Valence',
-        fmt2(targetState.mood.valence),
-        ((targetState.mood.valence + 1) / 2) * 100,
-        'hm-fill-valence',
-      ),
-    );
-    bodyContainer.appendChild(
-      makeMiniGauge(
-        '怒气 Anger / 脆弱 Vulnerability',
-        `${fmt2(targetState.mood.anger)} / ${fmt2(targetState.mood.vulnerability)}`,
-        Math.max(targetState.mood.anger, targetState.mood.vulnerability) * 100,
-        'hm-fill-anger',
-      ),
-    );
-
-    // 6 维性格胶囊
-    const traits = targetState.self_model.traits;
-    const pills = el('div', 'hm-float-pills');
-    for (const [name, val] of [
-      ['温暖', traits.warmth],
-      ['易怒', traits.reactivity],
-      ['主导', traits.dominance],
-      ['防备', traits.guard],
-      ['共情', traits.empathy],
-      ['外露', traits.expressiveness],
-    ]) {
-      pills.appendChild(el('span', 'hm-float-pill', `${name} ${fmt2(val)}`));
-    }
-    bodyContainer.appendChild(pills);
-
-    // 核心统计格
-    const statsGrid = el('div', 'hm-float-stats-grid');
-    const activeSelfFacts = targetState.self_model.facts.filter((f) => f.status === FACT_STATUSES.ACTIVE).length;
-    const activeUserFacts = targetState.user_model.facts.filter((f) => f.status === FACT_STATUSES.ACTIVE).length;
-    statsGrid.appendChild(el('div', 'hm-float-stat-box', `防打脸设定：${activeSelfFacts} 条 ｜ 对方事实：${activeUserFacts} 条`));
-    statsGrid.appendChild(el('div', 'hm-float-stat-box', `情景记忆：${targetState.episodic_memories.length} 条 ｜ 图谱：${targetState.graph_edges.length} 边`));
-    statsGrid.appendChild(el('div', 'hm-float-stat-box', `压抑心事：解锁 ${evalRes.unlocked.length} / 锁闭 ${evalRes.stillLocked.length}`));
-    const sched = targetState.self_model.profile.sleepSchedule;
-    statsGrid.appendChild(
-      el(
-        'div',
-        'hm-float-stat-box',
-        `深夜窗口：${String(sched.lateNightStartHour).padStart(2, '0')}:00-${String(sched.lateNightEndHour).padStart(2, '0')}:00`,
-      ),
-    );
-    bodyContainer.appendChild(statsGrid);
-
-    if (targetState.self_model.profile.speechStyle) {
-      bodyContainer.appendChild(
-        el('div', 'hm-muted', `语言风格：${targetState.self_model.profile.speechStyle}`),
+      clearChildren(fRetrievalBox);
+      const clearMems = Array.isArray(trace.clearMemories) ? trace.clearMemories : [];
+      const fuzzyMems = Array.isArray(trace.fuzzyMemories) ? trace.fuzzyMemories : [];
+      fRetrievalBox.appendChild(
+        el(
+          'div',
+          'hm-muted',
+          `线索：「${trace.queryText || '（空）'}」｜ 清晰 ${clearMems.length} · 模糊 ${fuzzyMems.length} · 丢弃 ${trace.droppedCount || 0}`,
+        ),
       );
-    }
-    if (targetState.self_model.mirrorCognition.perceivedSelfByUser) {
-      bodyContainer.appendChild(
-        el('div', 'hm-muted', `二阶认知：${targetState.self_model.mirrorCognition.perceivedSelfByUser}`),
-      );
+      for (const mem of clearMems) {
+        fRetrievalBox.appendChild(el('div', '', `[清晰 ${fmt2(mem.score)}] ${mem.displayText || mem.summary}`));
+      }
+      for (const mem of fuzzyMems) {
+        fRetrievalBox.appendChild(
+          el('div', 'hm-muted', `[模糊 ${fmt2(mem.score)}] ${mem.displayText || mem.fuzzySummary || mem.summary}`),
+        );
+      }
     }
   };
 
-  fabBtn.addEventListener('click', () => {
+  // ==================== 绑定悬浮窗全部交互事件 ====================
+  fabBtn.addEventListener('click', async () => {
     isOpen = !isOpen;
     drawer.classList.toggle('hm-hidden', !isOpen);
     if (isOpen) {
+      // 每次展开悬浮窗都先主动同步一次当前酒馆活跃角色，确保新人物立刻可见！
+      if (typeof controller.refreshActiveSession === 'function') {
+        await controller.refreshActiveSession();
+      }
       inspectedSessionKey = controller.getRuntimeSnapshot().activeSessionKey || inspectedSessionKey;
-      renderFloatingBody();
+      await renderFloatingBody();
     }
   });
 
@@ -2389,14 +2834,24 @@ export function mountFloatingProgressWidget(controller) {
     renderFloatingBody();
   });
 
-  btnBackCurrent.addEventListener('click', () => {
+  btnBackCurrent.addEventListener('click', async () => {
+    if (typeof controller.refreshActiveSession === 'function') {
+      await controller.refreshActiveSession();
+    }
     inspectedSessionKey = controller.getRuntimeSnapshot().activeSessionKey || null;
-    renderFloatingBody();
+    await renderFloatingBody();
+  });
+
+  btnRefreshFloat.addEventListener('click', async () => {
+    if (typeof controller.refreshActiveSession === 'function') {
+      await controller.refreshActiveSession();
+    }
+    await renderFloatingBody();
   });
 
   btnSyncWorld.addEventListener('click', async () => {
     btnSyncWorld.disabled = true;
-    floatStatus.textContent = '正在读取角色卡与世界书设定…';
+    floatStatus.textContent = '正在读取角色卡与世界书设定并完善该角色面板…';
     try {
       const res = await controller.bootstrapCharacterFromWorldInfo({ force: true });
       floatStatus.textContent = res.message;
@@ -2406,13 +2861,126 @@ export function mountFloatingProgressWidget(controller) {
     }
   });
 
-  btnOpenFull.addEventListener('click', () => {
+  // 时空覆写事件
+  const applyFloatSimHour = async (hour) => {
+    const next = normalizeSettings(controller.getRuntimeSnapshot().settings);
+    next.behavior.enableTimeOverride = true;
+    next.behavior.simulatedTimeMs = buildSimulatedTimestampForHour(
+      hour,
+      next.behavior.simulatedTimeMs,
+    );
+    await controller.saveAndReloadSettings(next);
+  };
+  fTimeOverride.addEventListener('change', async () => {
+    const next = normalizeSettings(controller.getRuntimeSnapshot().settings);
+    next.behavior.enableTimeOverride = Boolean(fTimeOverride.checked);
+    if (next.behavior.enableTimeOverride && next.behavior.simulatedTimeMs === null) {
+      next.behavior.simulatedTimeMs = buildSimulatedTimestampForHour(Number(fHourSelect.value) || 2);
+    }
+    await controller.saveAndReloadSettings(next);
+  });
+  fBtnDay.addEventListener('click', () => applyFloatSimHour(14));
+  fBtnNight.addEventListener('click', () => applyFloatSimHour(2));
+  fHourSelect.addEventListener('change', () => applyFloatSimHour(Number(fHourSelect.value)));
+
+  // 情绪/亲密滑块事件
+  const bindFloatMoodSlider = (ctrl, updater) => {
+    ctrl.input.addEventListener('input', () => {
+      const val = Number(ctrl.input.value);
+      ctrl.valEl.textContent = fmt2(val);
+      persistFloatMutation((draft) => {
+        updater(draft, val);
+        draft.mood.lastUpdatedAt = controller
+          .getEffectiveDate(controller.getRuntimeSnapshot().settings)
+          .getTime();
+      }, true);
+    });
+  };
+  bindFloatMoodSlider(fSlValence, (d, v) => { d.mood.valence = v; });
+  bindFloatMoodSlider(fSlArousal, (d, v) => { d.mood.arousal = v; });
+  bindFloatMoodSlider(fSlVuln, (d, v) => { d.mood.vulnerability = v; });
+  bindFloatMoodSlider(fSlAnger, (d, v) => { d.mood.anger = v; });
+  bindFloatMoodSlider(fSlEnergy, (d, v) => { d.mood.energy = v; });
+  fSlIntimacy.input.addEventListener('input', () => {
+    const val = Number(fSlIntimacy.input.value);
+    fSlIntimacy.valEl.textContent = fmt2(val);
+    persistFloatMutation((draft) => {
+      draft.relationship.intimacy = val;
+      draft.relationship.stage = deriveRelationshipStage(val);
+    }, true);
+  });
+
+  fBtnEncourage.addEventListener('click', () => {
+    const effectiveDate = controller.getEffectiveDate(controller.getRuntimeSnapshot().settings);
+    persistFloatMutation((draft) => {
+      if (draft.mood.valence > -0.3) draft.mood.valence = -0.5;
+      draft.mood = updateMood(
+        draft,
+        { valenceDelta: 0.2, arousalDelta: 0.25, vulnerabilityDelta: 0.3, isEncouragedInLowMood: true },
+        { currentDate: effectiveDate },
+      );
+    }, false);
+  });
+
+  // 6 维双向人格与信号滑块事件
+  for (const [axis, ctrl] of Object.entries(fSelfSliders)) {
+    ctrl.input.addEventListener('input', () => {
+      const val = Number(ctrl.input.value);
+      ctrl.valEl.textContent = fmt2(val);
+      persistFloatMutation((d) => { d.self_model.traits[axis] = val; }, true);
+    });
+  }
+  for (const [axis, ctrl] of Object.entries(fUserSliders)) {
+    ctrl.input.addEventListener('input', () => {
+      const val = Number(ctrl.input.value);
+      ctrl.valEl.textContent = fmt2(val);
+      persistFloatMutation((d) => { d.user_model.traits[axis] = val; }, true);
+    });
+  }
+  for (const [key, ctrl] of Object.entries(fSigSliders)) {
+    ctrl.input.addEventListener('input', () => {
+      const val = Number(ctrl.input.value);
+      ctrl.valEl.textContent = fmt2(val);
+      persistFloatMutation((d) => { d.lastSignals[key] = val; }, true);
+    });
+  }
+  fSlIntent.input.addEventListener('input', () => {
+    const val = Number(fSlIntent.input.value);
+    fSlIntent.valEl.textContent = fmt2(val);
+    persistFloatMutation((d) => { d.self_model.approachIntent = val; }, true);
+  });
+  fAwareness.input.addEventListener('change', () => {
+    persistFloatMutation((d) => { d.self_model.selfAwareness = fAwareness.input.value.trim(); }, false);
+  });
+  fMirror.input.addEventListener('change', () => {
+    persistFloatMutation((d) => {
+      d.self_model.mirrorCognition.perceivedSelfByUser = fMirror.input.value.trim();
+    }, false);
+  });
+  fValues.input.addEventListener('change', () => {
+    const vals = fValues.input.value.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+    persistFloatMutation((d) => { d.self_model.profile.coreValues = vals; }, false);
+  });
+  fSpeech.input.addEventListener('change', () => {
+    persistFloatMutation((d) => { d.self_model.profile.speechStyle = fSpeech.input.value.trim(); }, false);
+  });
+  const saveFloatSleep = () => {
+    const s = Math.round(clamp(Number(fSleepStart.value), 0, 23, 23));
+    const e = Math.round(clamp(Number(fSleepEnd.value), 0, 23, 5));
+    fSleepStart.value = String(s);
+    fSleepEnd.value = String(e);
+    persistFloatMutation((d) => {
+      d.self_model.profile.sleepSchedule = { lateNightStartHour: s, lateNightEndHour: e };
+    }, false);
+  };
+  fSleepStart.addEventListener('change', saveFloatSleep);
+  fSleepEnd.addEventListener('change', saveFloatSleep);
+
+  bottomBtn.addEventListener('click', () => {
     const fullRoot = document.getElementById('humanmind-root');
     if (fullRoot) {
       const content = fullRoot.querySelector('.inline-drawer-content');
-      if (content) {
-        content.classList.remove('hm-hidden');
-      }
+      if (content) content.classList.remove('hm-hidden');
       if (typeof fullRoot.scrollIntoView === 'function') {
         fullRoot.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
@@ -2423,7 +2991,13 @@ export function mountFloatingProgressWidget(controller) {
     }
   });
 
-  controller.subscribeRuntime(() => {
+  // 订阅运行时推送：每次切新角色或收到回复，自动跟随新角色刷新悬浮窗
+  let lastKnownActiveKey = controller.getRuntimeSnapshot().activeSessionKey || null;
+  controller.subscribeRuntime((snap) => {
+    if (snap.activeSessionKey && snap.activeSessionKey !== lastKnownActiveKey) {
+      lastKnownActiveKey = snap.activeSessionKey;
+      inspectedSessionKey = snap.activeSessionKey;
+    }
     renderFloatingBody();
   });
   renderFloatingBody();

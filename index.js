@@ -988,13 +988,16 @@ export function runManualSleepConsolidation() {
  * @param {(draftState: HumanMindState) => HumanMindState | void} mutator
  * @returns {Promise<{ ok: boolean, state?: HumanMindState, error?: string }>}
  */
-export async function updateStateFromDebug(mutator) {
+export async function updateStateFromDebug(mutator, sessionKeyOverride) {
   if (typeof mutator !== 'function') {
     return { ok: false, error: 'mutator 必须为函数' };
   }
 
   const identity = getCurrentSessionIdentity();
-  const sessionKey = runtime.activeSessionKey || (identity ? identity.sessionKey : null);
+  const sessionKey =
+    typeof sessionKeyOverride === 'string' && sessionKeyOverride.trim().length > 0
+      ? sessionKeyOverride.trim()
+      : runtime.activeSessionKey || (identity ? identity.sessionKey : null);
   if (!sessionKey) {
     return { ok: false, error: '当前没有打开的角色会话' };
   }
@@ -1008,7 +1011,9 @@ export async function updateStateFromDebug(mutator) {
       return saveSessionState(sessionKey, candidate);
     });
 
-    runtime.activeState = saved;
+    if (runtime.activeSessionKey === sessionKey) {
+      runtime.activeState = saved;
+    }
     runtime.lastError = null;
     runtime.statusMessage = '调试面板状态修改已保存';
     notifyRuntimeListeners();
@@ -1229,6 +1234,32 @@ function cleanupPanelMountWatcher() {
 }
 
 /**
+ * 独立幂等挂载全局悬浮窗按钮与一角色一独立沙盒面板：
+ * 直接挂载到 `document.body`，不依赖 `#extensions_settings2` 是否渲染或主模板是否加载成功。
+ *
+ * @returns {Promise<boolean>}
+ */
+export async function ensureFloatingWidgetMounted() {
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+  if (document.querySelector('.hm-float-root')) {
+    return true;
+  }
+  try {
+    const panelModule = await import('./ui/panelController.js');
+    if (panelModule && typeof panelModule.mountFloatingProgressWidget === 'function') {
+      panelModule.mountFloatingProgressWidget(humanMindController);
+      return Boolean(document.querySelector('.hm-float-root'));
+    }
+    return false;
+  } catch (err) {
+    console.warn('[HumanMind] 悬浮窗挂载异常（不影响聊天核心功能）:', err);
+    return false;
+  }
+}
+
+/**
  * 幂等挂载 HumanMind 面板：防止在 DOMContentLoaded / APP_READY / MutationObserver
  * 多次触发时重复插入两个面板。
  *
@@ -1238,6 +1269,9 @@ export async function ensurePanelMounted() {
   if (typeof document === 'undefined') {
     return false;
   }
+  // 无论主设置抽屉是否就绪，先确保悬浮窗按钮已独立挂载到 body
+  await ensureFloatingWidgetMounted();
+
   if (runtime.panelMounted || document.getElementById('humanmind-root')) {
     runtime.panelMounted = true;
     cleanupPanelMountWatcher();
@@ -1402,8 +1436,9 @@ export async function initHumanMind() {
 
     await refreshActiveSession();
 
-    // 兼容三种酒馆加载时机：立即挂载 + APP_READY 回调 + 容器延迟出现监听（带超时自动停止）
+    // 兼容三种酒馆加载时机：优先独立挂载悬浮窗 + 立即挂载主面板 + APP_READY 回调 + 容器延迟出现监听
     if (typeof document !== 'undefined') {
+      await ensureFloatingWidgetMounted();
       const mountedNow = await ensurePanelMounted();
       if (!mountedNow) {
         watchForExtensionContainerAndMount();

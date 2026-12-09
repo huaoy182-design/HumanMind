@@ -434,6 +434,7 @@ export function bindSTEvents(handlers = {}, contextOverride = null) {
       ['APP_READY', safeHandlers.onAppReady],
       ['MESSAGE_RECEIVED', safeHandlers.onMessageReceived],
       ['CHAT_CHANGED', safeHandlers.onChatChanged],
+      ['CHARACTER_SELECTED', safeHandlers.onChatChanged],
       ['MESSAGE_DELETED', safeHandlers.onMessageDeleted],
       ['CHARACTER_DELETED', safeHandlers.onCharacterDeleted],
     ];

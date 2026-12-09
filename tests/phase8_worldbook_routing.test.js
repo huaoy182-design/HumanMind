@@ -24,6 +24,7 @@ import {
   refreshActiveSession,
   resetRuntimeForTests,
   saveAndReloadSettings,
+  updateStateFromDebug,
   waitForSessionQueue,
 } from '../index.js';
 
@@ -406,6 +407,19 @@ describe('Phase 8: 双 API 分工（硅基流动=向量/精排 + 通用主力 AP
     expect(stateB.self_model.facts.some((f) => f.key === '剑客背景')).toBe(false);
     expect(stateB.self_model.profile.speechStyle).toBe('俏皮温暖');
     expect(stateB.self_model.profile.sleepSchedule.lateNightStartHour).toBe(22);
+
+    // 悬浮窗在活跃角色为乙时，切到角色甲并修改其亲密度与性格，绝不串联污染角色乙
+    const editARes = await updateStateFromDebug((draft) => {
+      draft.relationship.intimacy = 0.78;
+      draft.self_model.traits.warmth = 0.12;
+    }, 'char_a.png::chat_char_a');
+    expect(editARes.ok).toBe(true);
+    const updatedA = await getSessionStateByKey('char_a.png::chat_char_a');
+    const unchangedB = await getSessionStateByKey('char_b.png::chat_char_b');
+    expect(updatedA.relationship.intimacy).toBe(0.78);
+    expect(updatedA.self_model.traits.warmth).toBe(0.12);
+    expect(unchangedB.relationship.intimacy).toBe(0);
+    expect(unchangedB.self_model.traits.warmth).toBe(0.5);
   });
 
   it('6. 主力 API 自动索引可用模型列表（GET /models 兼容 data[] / models[] 变体及精准中文错误诊断）', async () => {
