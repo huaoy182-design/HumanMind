@@ -2147,11 +2147,19 @@ export function mountFloatingProgressWidget(controller) {
   }
 
   const floatRoot = el('div', 'hm-float-root');
+  // 关键定位采用内联样式兜底：即使移动端浏览器缓存了旧版 style.css，悬浮按钮也 100% 可见且不被酒馆 body overflow:hidden 裁切
+  floatRoot.style.cssText =
+    'position:fixed;right:12px;bottom:76px;z-index:2147483000;box-sizing:border-box;touch-action:none;';
+
   const fabBtn = el('button', 'hm-float-fab');
   fabBtn.type = 'button';
   fabBtn.setAttribute('aria-label', '打开 HumanMind 角色独立悬浮面板');
+  fabBtn.style.cssText =
+    'display:inline-flex;align-items:center;gap:6px;min-height:40px;max-width:calc(100vw - 24px);padding:6px 12px;border-radius:999px;border:1px solid rgba(129,140,248,0.75);background:rgba(15,23,42,0.94);color:#f8fafc;font-size:12px;font-weight:600;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,0.45);backdrop-filter:blur(8px);white-space:nowrap;';
 
   const fabDot = el('span', 'hm-float-dot');
+  fabDot.style.cssText =
+    'width:8px;height:8px;border-radius:50%;background:#34d399;flex-shrink:0;display:inline-block;';
   const fabLabel = el('span', '', 'HumanMind 角色面板');
   fabBtn.appendChild(fabDot);
   fabBtn.appendChild(fabLabel);
@@ -2159,6 +2167,22 @@ export function mountFloatingProgressWidget(controller) {
   const drawer = el('div', 'hm-float-drawer hm-hidden');
   drawer.setAttribute('role', 'dialog');
   drawer.setAttribute('aria-label', 'HumanMind 角色独立沙盒面板');
+  drawer.style.cssText =
+    'position:fixed;right:10px;bottom:124px;width:min(380px,calc(100vw - 20px));max-height:min(74vh,620px);overflow-y:auto;overflow-x:hidden;padding:12px;border-radius:12px;border:1px solid rgba(148,163,184,0.4);background:rgba(15,23,42,0.97);color:#e5e7eb;box-shadow:0 12px 32px rgba(0,0,0,0.6);backdrop-filter:blur(12px);display:none;flex-direction:column;gap:10px;z-index:2147483001;box-sizing:border-box;';
+
+  // 恢复上次拖拽位置（移动端可自由拖到不遮挡任何其他插件的位置）
+  try {
+    const savedPosRaw = typeof localStorage !== 'undefined' ? localStorage.getItem('hm_float_pos_v1') : null;
+    if (savedPosRaw) {
+      const pos = JSON.parse(savedPosRaw);
+      if (pos && Number.isFinite(pos.right) && Number.isFinite(pos.bottom)) {
+        floatRoot.style.right = `${clamp(pos.right, 6, Math.max(6, window.innerWidth - 60), 12)}px`;
+        floatRoot.style.bottom = `${clamp(pos.bottom, 56, Math.max(56, window.innerHeight - 60), 76)}px`;
+      }
+    }
+  } catch {
+    // 忽略 localStorage 读取限制
+  }
 
   // 顶部标题栏
   const header = el('div', 'hm-float-header');
@@ -2699,12 +2723,14 @@ export function mountFloatingProgressWidget(controller) {
     const settings = normalizeSettings(snap.settings);
     const effectiveDate = controller.getEffectiveDate(settings);
 
-    // 0. 响应顶部「显示悬浮窗按钮」开关
+    // 0. 响应顶部「显示悬浮窗按钮」开关（同时控制 class 与 inline display，免疫旧 CSS 缓存）
     const showFloat = settings.behavior.showFloatingButton !== false;
     floatRoot.classList.toggle('hm-hidden', !showFloat);
+    floatRoot.style.display = showFloat ? 'block' : 'none';
     if (!showFloat) {
       isOpen = false;
       drawer.classList.add('hm-hidden');
+      drawer.style.display = 'none';
       return;
     }
 
@@ -2714,10 +2740,13 @@ export function mountFloatingProgressWidget(controller) {
       const stageLabel =
         STAGE_LABELS[snap.activeState.relationship.stage] || snap.activeState.relationship.stage;
       fabLabel.textContent = `${snap.activeIdentity.characterName} · ${stageLabel} ${fmt2(snap.activeState.relationship.intimacy)}`;
-      fabDot.classList.toggle('hm-float-dot-low', activeInhib.inhibitionThreshold <= 0.35);
+      const isLowInhib = activeInhib.inhibitionThreshold <= 0.35;
+      fabDot.classList.toggle('hm-float-dot-low', isLowInhib);
+      fabDot.style.background = isLowInhib ? '#f43f5e' : '#34d399';
     } else {
       fabLabel.textContent = 'HumanMind 角色面板';
       fabDot.classList.remove('hm-float-dot-low');
+      fabDot.style.background = '#34d399';
     }
 
     if (!isOpen) {
@@ -2825,10 +2854,66 @@ export function mountFloatingProgressWidget(controller) {
     }
   };
 
-  // ==================== 绑定悬浮窗全部交互事件 ====================
+  // ==================== 绑定悬浮窗全部交互事件（含移动端触摸拖拽） ====================
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let startRight = 12;
+  let startBottom = 76;
+  let didDrag = false;
+
+  fabBtn.addEventListener('pointerdown', (e) => {
+    didDrag = false;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    const rect = floatRoot.getBoundingClientRect();
+    startRight = Math.max(6, window.innerWidth - rect.right);
+    startBottom = Math.max(56, window.innerHeight - rect.bottom);
+
+    const onMove = (ev) => {
+      const dx = ev.clientX - dragStartX;
+      const dy = ev.clientY - dragStartY;
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+        didDrag = true;
+      }
+      if (!didDrag) return;
+      const nextRight = clamp(startRight - dx, 6, Math.max(6, window.innerWidth - 60), 12);
+      const nextBottom = clamp(startBottom - dy, 56, Math.max(56, window.innerHeight - 60), 76);
+      floatRoot.style.right = `${Math.round(nextRight)}px`;
+      floatRoot.style.bottom = `${Math.round(nextBottom)}px`;
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (didDrag) {
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(
+              'hm_float_pos_v1',
+              JSON.stringify({
+                right: parseInt(floatRoot.style.right, 10) || 12,
+                bottom: parseInt(floatRoot.style.bottom, 10) || 76,
+              }),
+            );
+          }
+        } catch {
+          // 忽略存储限制
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  });
+
   fabBtn.addEventListener('click', async () => {
+    if (didDrag) {
+      didDrag = false;
+      return;
+    }
     isOpen = !isOpen;
     drawer.classList.toggle('hm-hidden', !isOpen);
+    drawer.style.display = isOpen ? 'flex' : 'none';
     if (isOpen) {
       // 每次展开悬浮窗都先主动同步一次当前酒馆活跃角色，确保新人物立刻可见！
       if (typeof controller.refreshActiveSession === 'function') {
@@ -2842,6 +2927,7 @@ export function mountFloatingProgressWidget(controller) {
   closeBtn.addEventListener('click', () => {
     isOpen = false;
     drawer.classList.add('hm-hidden');
+    drawer.style.display = 'none';
   });
 
   sessionSelect.addEventListener('change', () => {
@@ -3001,6 +3087,7 @@ export function mountFloatingProgressWidget(controller) {
       }
       isOpen = false;
       drawer.classList.add('hm-hidden');
+      drawer.style.display = 'none';
     } else {
       floatStatus.textContent = '请在酒馆右侧「扩展设置」中展开 HumanMind 完整面板';
     }
