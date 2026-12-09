@@ -89,6 +89,18 @@ const INTERCEPT_REMOTE_TIMEOUT_MS = 2500;
 const DEFAULT_INJECTION_DEPTH = 1;
 const UI_MOUNT_OBSERVER_TIMEOUT_MS = 15000;
 const UI_MOUNT_POLL_INTERVAL_MS = 400;
+const PANEL_ASSET_VERSION = '0.4.0';
+
+/**
+ * 动态加载带版本缓存穿透的 UI 控制器模块（浏览器 HTTP 环境附加 ?v=0.4.0，Node 单测环境保持原路径）。
+ */
+async function importVersionedPanelModule() {
+  const url = new URL('./ui/panelController.js', import.meta.url);
+  if (url.protocol === 'http:' || url.protocol === 'https:') {
+    url.searchParams.set('v', PANEL_ASSET_VERSION);
+  }
+  return import(url.href);
+}
 
 /**
  * @typedef {import('./core/schema.js').HumanMindState} HumanMindState
@@ -1240,14 +1252,14 @@ function cleanupPanelMountWatcher() {
  * @returns {Promise<boolean>}
  */
 export async function ensureFloatingWidgetMounted() {
-  if (typeof document === 'undefined' || !document.body) {
+  if (typeof document === 'undefined' || (!document.body && !document.documentElement)) {
     return false;
   }
   if (document.querySelector('.hm-float-root')) {
     return true;
   }
   try {
-    const panelModule = await import('./ui/panelController.js');
+    const panelModule = await importVersionedPanelModule();
     if (panelModule && typeof panelModule.mountFloatingProgressWidget === 'function') {
       panelModule.mountFloatingProgressWidget(humanMindController);
       return Boolean(document.querySelector('.hm-float-root'));
@@ -1286,7 +1298,7 @@ export async function ensurePanelMounted() {
 
   runtime.panelMountPromise = (async () => {
     try {
-      const panelModule = await import('./ui/panelController.js');
+      const panelModule = await importVersionedPanelModule();
       let mounted = false;
       if (panelModule && typeof panelModule.mountHumanMindPanel === 'function') {
         mounted = Boolean(await panelModule.mountHumanMindPanel(humanMindController));

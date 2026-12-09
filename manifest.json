@@ -3,9 +3,9 @@
   "loading_order": 10,
   "requires": [],
   "optional": [],
-  "js": "index.js",
+  "js": "boot.js",
   "css": "style.css",
   "author": "HumanMind Team",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "generate_interceptor": "humanMindIntercept"
 }

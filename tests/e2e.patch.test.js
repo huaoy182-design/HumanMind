@@ -465,9 +465,9 @@ describe('Phase 0-6 全仓库端到端冒烟与上线前加固验收', () => {
     expect(pkg.dependencies).toBeUndefined();
     expect(Object.keys(pkg.devDependencies || {})).toEqual(['vitest']);
 
-    // 2. 扫描 index.js、core/、adapters/、ui/ 下全部生产 .js 文件
+    // 2. 扫描 boot.js、index.js、core/、adapters/、ui/ 下全部生产 .js 文件
     /** @type {string[]} */
-    const prodJsFiles = [resolve(ROOT_DIR, 'index.js')];
+    const prodJsFiles = [resolve(ROOT_DIR, 'boot.js'), resolve(ROOT_DIR, 'index.js')];
     for (const sub of ['core', 'adapters', 'ui']) {
       const dir = resolve(ROOT_DIR, sub);
       for (const entry of readdirSync(dir, { withFileTypes: true })) {

@@ -52,10 +52,10 @@ describe('Phase 0: 项目规范与红线守卫', () => {
       loading_order: 10,
       requires: [],
       optional: [],
-      js: 'index.js',
+      js: 'boot.js',
       css: 'style.css',
       author: expect.any(String),
-      version: '0.3.0',
+      version: '0.4.0',
       generate_interceptor: 'humanMindIntercept',
     });
     expect(manifest.author.trim().length).toBeGreaterThan(0);

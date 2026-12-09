@@ -208,6 +208,39 @@ function parseStaticTemplateRoot(htmlText) {
   return tpl.content.firstElementChild;
 }
 
+/** @type {(() => Promise<void>) | null} */
+let forceOpenAndResetFloatingDrawer = null;
+
+/**
+ * 解析悬浮窗最佳挂载宿主节点：
+ * 若酒馆主题/插件在 `document.body` 上加了 transform / filter / backdrop-filter / perspective，
+ * `body` 内部的 `position: fixed` 会失效并被 `body { overflow: hidden }` 裁切，此时改挂 `document.documentElement`。
+ * @returns {HTMLElement | null}
+ */
+function resolveFloatingHostElement() {
+  if (typeof document === 'undefined') return null;
+  const body = document.body;
+  const rootEl = document.documentElement;
+  if (!body) return rootEl || null;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      const cs = window.getComputedStyle(body);
+      const hasContainingTrap =
+        (cs.transform && cs.transform !== 'none') ||
+        (cs.filter && cs.filter !== 'none') ||
+        (cs.backdropFilter && cs.backdropFilter !== 'none') ||
+        (cs.perspective && cs.perspective !== 'none') ||
+        (cs.contain && cs.contain !== 'none');
+      if (hasContainingTrap && rootEl) {
+        return rootEl;
+      }
+    } catch {
+      // 忽略样式计算异常
+    }
+  }
+  return body;
+}
+
 /**
  * 挂载并初始化 HumanMind 响应式面板。
  *
@@ -218,6 +251,9 @@ export async function mountHumanMindPanel(controller) {
   if (typeof document === 'undefined' || !controller) {
     return false;
   }
+
+  // 最优先挂载独立悬浮窗（确保即便后续模板拉取或某控件异常，悬浮按钮也 100% 在线）
+  mountFloatingProgressWidget(controller);
 
   // 防重复挂载
   if (document.getElementById('humanmind-root')) {
@@ -231,8 +267,11 @@ export async function mountHumanMindPanel(controller) {
 
   let htmlText = '';
   try {
-    const templateUrl = new URL('./panel.html', import.meta.url).href;
-    const response = await fetch(templateUrl, { cache: 'no-cache' });
+    const templateUrlObj = new URL('./panel.html', import.meta.url);
+    if (templateUrlObj.protocol === 'http:' || templateUrlObj.protocol === 'https:') {
+      templateUrlObj.searchParams.set('v', '0.4.0');
+    }
+    const response = await fetch(templateUrlObj.href, { cache: 'no-cache' });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
@@ -269,6 +308,7 @@ export async function mountHumanMindPanel(controller) {
   const dom = {
     masterEnabled: $id('hm-master-enabled'),
     showFloatingBtn: $id('hm-show-floating-btn'),
+    btnOpenFloat: $id('hm-btn-open-float'),
     sessionBadge: $id('hm-session-badge'),
     statusBar: $id('hm-status-bar'),
     tabBtns: [
@@ -1350,13 +1390,23 @@ export async function mountHumanMindPanel(controller) {
 
   // ==================== 绑定全部交互事件 ====================
 
-  // 顶部总开关与悬浮窗开关
+  // 顶部总开关、悬浮窗开关与一键打开/复位悬浮窗按钮
   dom.masterEnabled.addEventListener('change', () => {
     persistSettingsFromForm();
   });
   dom.showFloatingBtn.addEventListener('change', () => {
     persistSettingsFromForm();
   });
+  if (dom.btnOpenFloat) {
+    dom.btnOpenFloat.addEventListener('click', async () => {
+      dom.showFloatingBtn.checked = true;
+      await persistSettingsFromForm();
+      mountFloatingProgressWidget(controller);
+      if (typeof forceOpenAndResetFloatingDrawer === 'function') {
+        await forceOpenAndResetFloatingDrawer();
+      }
+    });
+  }
 
   // Tab 切换
   for (const btn of dom.tabBtns) {
@@ -2139,7 +2189,8 @@ export async function mountHumanMindPanel(controller) {
  * @param {HumanMindPanelController} controller
  */
 export function mountFloatingProgressWidget(controller) {
-  if (typeof document === 'undefined' || !document.body || !controller) {
+  const floatHost = resolveFloatingHostElement();
+  if (typeof document === 'undefined' || !floatHost || !controller) {
     return;
   }
   if (document.querySelector('.hm-float-root')) {
@@ -2147,37 +2198,66 @@ export function mountFloatingProgressWidget(controller) {
   }
 
   const floatRoot = el('div', 'hm-float-root');
-  // 关键定位采用内联样式兜底：即使移动端浏览器缓存了旧版 style.css，悬浮按钮也 100% 可见且不被酒馆 body overflow:hidden 裁切
-  floatRoot.style.cssText =
-    'position:fixed;right:12px;bottom:76px;z-index:2147483000;box-sizing:border-box;touch-action:none;';
+  // 全部关键定位带 !important：彻底免疫旧 CSS 缓存以及酒馆任何自定义主题对 div/button 的全局覆写
+  const applyFloatRootPos = (rightPx, bottomPx, visible = true) => {
+    floatRoot.style.cssText =
+      `position:fixed !important;right:${Math.round(rightPx)}px !important;bottom:${Math.round(bottomPx)}px !important;` +
+      'top:auto !important;left:auto !important;width:auto !important;height:auto !important;' +
+      'z-index:2147483640 !important;box-sizing:border-box !important;touch-action:none !important;' +
+      'visibility:visible !important;opacity:1 !important;pointer-events:auto !important;transform:none !important;' +
+      `display:${visible ? 'block' : 'none'} !important;`;
+  };
+  applyFloatRootPos(10, 96, true);
 
-  const fabBtn = el('button', 'hm-float-fab');
-  fabBtn.type = 'button';
+  // 使用 div[role=button] 替代原生 <button>，彻底规避酒馆全局 button 样式重置
+  const fabBtn = el('div', 'hm-float-fab');
+  fabBtn.setAttribute('role', 'button');
+  fabBtn.setAttribute('tabindex', '0');
   fabBtn.setAttribute('aria-label', '打开 HumanMind 角色独立悬浮面板');
   fabBtn.style.cssText =
-    'display:inline-flex;align-items:center;gap:6px;min-height:40px;max-width:calc(100vw - 24px);padding:6px 12px;border-radius:999px;border:1px solid rgba(129,140,248,0.75);background:rgba(15,23,42,0.94);color:#f8fafc;font-size:12px;font-weight:600;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,0.45);backdrop-filter:blur(8px);white-space:nowrap;';
+    'display:inline-flex !important;align-items:center !important;gap:6px !important;' +
+    'min-height:40px !important;max-width:calc(100vw - 24px) !important;padding:7px 13px !important;' +
+    'border-radius:999px !important;border:2px solid #818cf8 !important;' +
+    'background:rgba(15,23,42,0.96) !important;color:#f8fafc !important;' +
+    'font-size:12px !important;font-weight:700 !important;line-height:1.2 !important;cursor:pointer !important;' +
+    'box-shadow:0 6px 20px rgba(0,0,0,0.6),0 0 12px rgba(129,140,248,0.45) !important;' +
+    'user-select:none !important;white-space:nowrap !important;';
 
   const fabDot = el('span', 'hm-float-dot');
   fabDot.style.cssText =
-    'width:8px;height:8px;border-radius:50%;background:#34d399;flex-shrink:0;display:inline-block;';
-  const fabLabel = el('span', '', 'HumanMind 角色面板');
+    'width:9px !important;height:9px !important;border-radius:50% !important;background:#34d399 !important;flex-shrink:0 !important;display:inline-block !important;';
+  const fabLabel = el('span', '', '🧠 HumanMind 角色面板');
+  fabLabel.style.cssText = 'color:#f8fafc !important;font-size:12px !important;font-weight:700 !important;';
   fabBtn.appendChild(fabDot);
   fabBtn.appendChild(fabLabel);
 
   const drawer = el('div', 'hm-float-drawer hm-hidden');
   drawer.setAttribute('role', 'dialog');
   drawer.setAttribute('aria-label', 'HumanMind 角色独立沙盒面板');
-  drawer.style.cssText =
-    'position:fixed;right:10px;bottom:124px;width:min(380px,calc(100vw - 20px));max-height:min(74vh,620px);overflow-y:auto;overflow-x:hidden;padding:12px;border-radius:12px;border:1px solid rgba(148,163,184,0.4);background:rgba(15,23,42,0.97);color:#e5e7eb;box-shadow:0 12px 32px rgba(0,0,0,0.6);backdrop-filter:blur(12px);display:none;flex-direction:column;gap:10px;z-index:2147483001;box-sizing:border-box;';
+  const setDrawerVisible = (open) => {
+    drawer.classList.toggle('hm-hidden', !open);
+    drawer.style.cssText =
+      'position:fixed !important;right:10px !important;bottom:146px !important;top:auto !important;left:auto !important;' +
+      'width:min(380px,calc(100vw - 20px)) !important;max-height:min(72vh,600px) !important;' +
+      'overflow-y:auto !important;overflow-x:hidden !important;padding:12px !important;border-radius:12px !important;' +
+      'border:1px solid rgba(129,140,248,0.55) !important;background:rgba(15,23,42,0.98) !important;color:#e5e7eb !important;' +
+      'box-shadow:0 14px 36px rgba(0,0,0,0.72) !important;flex-direction:column !important;gap:10px !important;' +
+      'z-index:2147483641 !important;box-sizing:border-box !important;' +
+      `display:${open ? 'flex' : 'none'} !important;`;
+  };
+  setDrawerVisible(false);
 
-  // 恢复上次拖拽位置（移动端可自由拖到不遮挡任何其他插件的位置）
+  // 恢复上次拖拽位置（严格限制在当前可视视口内，防止滑出屏幕）
+  let currentRight = 10;
+  let currentBottom = 96;
   try {
     const savedPosRaw = typeof localStorage !== 'undefined' ? localStorage.getItem('hm_float_pos_v1') : null;
-    if (savedPosRaw) {
+    if (savedPosRaw && typeof window !== 'undefined' && window.innerWidth > 120 && window.innerHeight > 160) {
       const pos = JSON.parse(savedPosRaw);
       if (pos && Number.isFinite(pos.right) && Number.isFinite(pos.bottom)) {
-        floatRoot.style.right = `${clamp(pos.right, 6, Math.max(6, window.innerWidth - 60), 12)}px`;
-        floatRoot.style.bottom = `${clamp(pos.bottom, 56, Math.max(56, window.innerHeight - 60), 76)}px`;
+        currentRight = clamp(pos.right, 6, Math.max(6, window.innerWidth - 140), 10);
+        currentBottom = clamp(pos.bottom, 64, Math.max(64, window.innerHeight - 80), 96);
+        applyFloatRootPos(currentRight, currentBottom, true);
       }
     }
   } catch {
@@ -2497,7 +2577,25 @@ export function mountFloatingProgressWidget(controller) {
 
   floatRoot.appendChild(drawer);
   floatRoot.appendChild(fabBtn);
-  document.body.appendChild(floatRoot);
+  floatHost.appendChild(floatRoot);
+
+  // 同时在酒馆左下角魔法棒扩展菜单（#extensionsMenu）注入快捷入口（支持延迟渲染幂等挂载）
+  const ensureWandMenuItem = () => {
+    const extMenu = document.querySelector('#extensionsMenu');
+    if (extMenu && !extMenu.querySelector('.hm-wand-menu-item')) {
+      const wandItem = el('div', 'list-group-item flex-container flexGap5 hm-wand-menu-item');
+      wandItem.style.cursor = 'pointer';
+      wandItem.appendChild(el('span', '', '🧠'));
+      wandItem.appendChild(el('span', '', 'HumanMind 角色独立面板'));
+      wandItem.addEventListener('click', () => {
+        if (typeof forceOpenAndResetFloatingDrawer === 'function') {
+          forceOpenAndResetFloatingDrawer();
+        }
+      });
+      extMenu.appendChild(wandItem);
+    }
+  };
+  ensureWandMenuItem();
 
   // ==================== 悬浮窗独立状态管理（一角色一面板） ====================
   let isOpen = false;
@@ -2719,18 +2817,18 @@ export function mountFloatingProgressWidget(controller) {
   };
 
   const renderFloatingBody = async () => {
+    ensureWandMenuItem();
     const snap = controller.getRuntimeSnapshot();
     const settings = normalizeSettings(snap.settings);
     const effectiveDate = controller.getEffectiveDate(settings);
 
-    // 0. 响应顶部「显示悬浮窗按钮」开关（同时控制 class 与 inline display，免疫旧 CSS 缓存）
+    // 0. 响应顶部「显示悬浮窗按钮」开关（同时控制 class 与 !important inline display）
     const showFloat = settings.behavior.showFloatingButton !== false;
     floatRoot.classList.toggle('hm-hidden', !showFloat);
-    floatRoot.style.display = showFloat ? 'block' : 'none';
+    applyFloatRootPos(currentRight, currentBottom, showFloat);
     if (!showFloat) {
       isOpen = false;
-      drawer.classList.add('hm-hidden');
-      drawer.style.display = 'none';
+      setDrawerVisible(false);
       return;
     }
 
@@ -2739,14 +2837,14 @@ export function mountFloatingProgressWidget(controller) {
       const activeInhib = calculateInhibitionThreshold(snap.activeState, effectiveDate);
       const stageLabel =
         STAGE_LABELS[snap.activeState.relationship.stage] || snap.activeState.relationship.stage;
-      fabLabel.textContent = `${snap.activeIdentity.characterName} · ${stageLabel} ${fmt2(snap.activeState.relationship.intimacy)}`;
+      fabLabel.textContent = `🧠 ${snap.activeIdentity.characterName} · ${stageLabel} ${fmt2(snap.activeState.relationship.intimacy)}`;
       const isLowInhib = activeInhib.inhibitionThreshold <= 0.35;
       fabDot.classList.toggle('hm-float-dot-low', isLowInhib);
-      fabDot.style.background = isLowInhib ? '#f43f5e' : '#34d399';
+      fabDot.style.setProperty('background', isLowInhib ? '#f43f5e' : '#34d399', 'important');
     } else {
-      fabLabel.textContent = 'HumanMind 角色面板';
+      fabLabel.textContent = '🧠 HumanMind 角色面板';
       fabDot.classList.remove('hm-float-dot-low');
-      fabDot.style.background = '#34d399';
+      fabDot.style.setProperty('background', '#34d399', 'important');
     }
 
     if (!isOpen) {
@@ -2876,10 +2974,9 @@ export function mountFloatingProgressWidget(controller) {
         didDrag = true;
       }
       if (!didDrag) return;
-      const nextRight = clamp(startRight - dx, 6, Math.max(6, window.innerWidth - 60), 12);
-      const nextBottom = clamp(startBottom - dy, 56, Math.max(56, window.innerHeight - 60), 76);
-      floatRoot.style.right = `${Math.round(nextRight)}px`;
-      floatRoot.style.bottom = `${Math.round(nextBottom)}px`;
+      currentRight = Math.round(clamp(startRight - dx, 6, Math.max(6, window.innerWidth - 100), 10));
+      currentBottom = Math.round(clamp(startBottom - dy, 64, Math.max(64, window.innerHeight - 70), 96));
+      applyFloatRootPos(currentRight, currentBottom, true);
     };
 
     const onUp = () => {
@@ -2890,10 +2987,7 @@ export function mountFloatingProgressWidget(controller) {
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(
               'hm_float_pos_v1',
-              JSON.stringify({
-                right: parseInt(floatRoot.style.right, 10) || 12,
-                bottom: parseInt(floatRoot.style.bottom, 10) || 76,
-              }),
+              JSON.stringify({ right: currentRight, bottom: currentBottom }),
             );
           }
         } catch {
@@ -2906,14 +3000,33 @@ export function mountFloatingProgressWidget(controller) {
     window.addEventListener('pointerup', onUp);
   });
 
+  forceOpenAndResetFloatingDrawer = async () => {
+    currentRight = 10;
+    currentBottom = 96;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('hm_float_pos_v1');
+      }
+    } catch {
+      // 忽略
+    }
+    applyFloatRootPos(currentRight, currentBottom, true);
+    isOpen = true;
+    setDrawerVisible(true);
+    if (typeof controller.refreshActiveSession === 'function') {
+      await controller.refreshActiveSession();
+    }
+    inspectedSessionKey = controller.getRuntimeSnapshot().activeSessionKey || inspectedSessionKey;
+    await renderFloatingBody();
+  };
+
   fabBtn.addEventListener('click', async () => {
     if (didDrag) {
       didDrag = false;
       return;
     }
     isOpen = !isOpen;
-    drawer.classList.toggle('hm-hidden', !isOpen);
-    drawer.style.display = isOpen ? 'flex' : 'none';
+    setDrawerVisible(isOpen);
     if (isOpen) {
       // 每次展开悬浮窗都先主动同步一次当前酒馆活跃角色，确保新人物立刻可见！
       if (typeof controller.refreshActiveSession === 'function') {
@@ -2926,8 +3039,7 @@ export function mountFloatingProgressWidget(controller) {
 
   closeBtn.addEventListener('click', () => {
     isOpen = false;
-    drawer.classList.add('hm-hidden');
-    drawer.style.display = 'none';
+    setDrawerVisible(false);
   });
 
   sessionSelect.addEventListener('change', () => {
@@ -3086,8 +3198,7 @@ export function mountFloatingProgressWidget(controller) {
         fullRoot.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
       isOpen = false;
-      drawer.classList.add('hm-hidden');
-      drawer.style.display = 'none';
+      setDrawerVisible(false);
     } else {
       floatStatus.textContent = '请在酒馆右侧「扩展设置」中展开 HumanMind 完整面板';
     }
