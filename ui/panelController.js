@@ -268,6 +268,7 @@ export async function mountHumanMindPanel(controller) {
   // ==================== 全部 DOM 元素引用（与 panel.html 一一对应） ====================
   const dom = {
     masterEnabled: $id('hm-master-enabled'),
+    showFloatingBtn: $id('hm-show-floating-btn'),
     sessionBadge: $id('hm-session-badge'),
     statusBar: $id('hm-status-bar'),
     tabBtns: [
@@ -1088,6 +1089,7 @@ export async function mountHumanMindPanel(controller) {
    */
   function renderSettingsTab(settings) {
     dom.masterEnabled.checked = settings.behavior.enabled;
+    dom.showFloatingBtn.checked = settings.behavior.showFloatingButton !== false;
 
     if (document.activeElement !== dom.behaviorMaxChars) {
       dom.behaviorMaxChars.value = String(settings.behavior.maxPromptChars);
@@ -1318,6 +1320,7 @@ export async function mountHumanMindPanel(controller) {
   async function persistSettingsFromForm() {
     const next = normalizeSettings(currentSnapshot.settings);
     next.behavior.enabled = Boolean(dom.masterEnabled.checked);
+    next.behavior.showFloatingButton = Boolean(dom.showFloatingBtn.checked);
     next.behavior.maxPromptChars = Number(dom.behaviorMaxChars.value) || 2400;
     next.behavior.idleConsolidationMinutes = Number(dom.behaviorIdleMins.value) || 30;
     next.behavior.autoExtractOnMessage = Boolean(dom.behaviorAutoExtract.checked);
@@ -1347,8 +1350,11 @@ export async function mountHumanMindPanel(controller) {
 
   // ==================== 绑定全部交互事件 ====================
 
-  // 顶部总开关
+  // 顶部总开关与悬浮窗开关
   dom.masterEnabled.addEventListener('change', () => {
+    persistSettingsFromForm();
+  });
+  dom.showFloatingBtn.addEventListener('change', () => {
     persistSettingsFromForm();
   });
 
@@ -2692,6 +2698,15 @@ export function mountFloatingProgressWidget(controller) {
     const snap = controller.getRuntimeSnapshot();
     const settings = normalizeSettings(snap.settings);
     const effectiveDate = controller.getEffectiveDate(settings);
+
+    // 0. 响应顶部「显示悬浮窗按钮」开关
+    const showFloat = settings.behavior.showFloatingButton !== false;
+    floatRoot.classList.toggle('hm-hidden', !showFloat);
+    if (!showFloat) {
+      isOpen = false;
+      drawer.classList.add('hm-hidden');
+      return;
+    }
 
     // 1. 始终刷新悬浮按钮胶囊（跟随当前活跃聊天角色）
     if (snap.activeIdentity && snap.activeState) {

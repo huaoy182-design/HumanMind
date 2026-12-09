@@ -300,6 +300,7 @@ describe('Phase 0: 默认状态与默认配置生成（v3 6维连续正交空间
         autoExtractOnMessage: true,
         autoConsolidateOnIdle: true,
         autoBootstrapFromWorldInfo: true,
+        showFloatingButton: true,
         maxRetrievedMemories: 6,
         debugLogging: false,
       },
@@ -824,6 +825,7 @@ describe('Phase 0: normalizeSettings 校验与安全防御', () => {
       autoExtractOnMessage: true,
       autoConsolidateOnIdle: true,
       autoBootstrapFromWorldInfo: true,
+      showFloatingButton: true,
       maxRetrievedMemories: FIELD_BOUNDS.maxRetrievedMemories.max,
       debugLogging: false,
     });

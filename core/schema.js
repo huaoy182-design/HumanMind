@@ -1424,6 +1424,7 @@ function normalizeBehavior(raw) {
     autoExtractOnMessage: normalizeBoolean(src.autoExtractOnMessage, true),
     autoConsolidateOnIdle: normalizeBoolean(src.autoConsolidateOnIdle, true),
     autoBootstrapFromWorldInfo: normalizeBoolean(src.autoBootstrapFromWorldInfo, true),
+    showFloatingButton: normalizeBoolean(src.showFloatingButton, true),
     maxRetrievedMemories: clampInt(
       src.maxRetrievedMemories,
       FIELD_BOUNDS.maxRetrievedMemories.min,
