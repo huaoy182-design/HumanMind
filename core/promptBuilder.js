@@ -398,6 +398,8 @@ export function buildInjectionPrompt(params = {}) {
     ? safeParams.retrievalResult
     : { clearMemories: [], fuzzyMemories: [] };
 
+  const omitEmotionAndStance = safeParams.omitEmotionAndStance === true;
+
   const innerStateLine = describeInnerState(safeState, emotionReport);
   const suppressedLines = buildSuppressedLines(emotionReport);
   const stanceLines = buildStanceLines(safeState, stance);
@@ -405,14 +407,21 @@ export function buildInjectionPrompt(params = {}) {
   const clearLines = buildClearMemoryLines(retrievalResult);
   const fuzzyBlock = buildFuzzyMemoryBlock(retrievalResult);
 
-  const orderedSections = [
-    { header: '[当前内在状态]', lines: [innerStateLine] },
-    { header: '[心底压抑的念头]', lines: suppressedLines },
-    { header: '[互动分寸与自知]', lines: stanceLines },
-    { header: '[牢记不穿帮的设定]', lines: factLines },
-    { header: '[清晰记忆]', lines: clearLines },
-    { header: '[模糊记忆]', lines: fuzzyBlock.items, prefix: fuzzyBlock.prefix },
-  ];
+  const orderedSections = omitEmotionAndStance
+    ? [
+        { header: '[心底压抑的念头]', lines: suppressedLines },
+        { header: '[牢记不穿帮的设定]', lines: factLines },
+        { header: '[清晰记忆]', lines: clearLines },
+        { header: '[模糊记忆]', lines: fuzzyBlock.items, prefix: fuzzyBlock.prefix },
+      ]
+    : [
+        { header: '[当前内在状态]', lines: [innerStateLine] },
+        { header: '[心底压抑的念头]', lines: suppressedLines },
+        { header: '[互动分寸与自知]', lines: stanceLines },
+        { header: '[牢记不穿帮的设定]', lines: factLines },
+        { header: '[清晰记忆]', lines: clearLines },
+        { header: '[模糊记忆]', lines: fuzzyBlock.items, prefix: fuzzyBlock.prefix },
+      ];
 
   /** @type {string[]} */
   const assembledSections = [];
@@ -437,7 +446,7 @@ export function buildInjectionPrompt(params = {}) {
   }
 
   let output = assembledSections.join('\n');
-  if (output.length === 0 && maxChars > 0) {
+  if (!omitEmotionAndStance && output.length === 0 && maxChars > 0) {
     output = truncateText(`[当前内在状态] ${innerStateLine}`, maxChars);
   }
   if (output.length > maxChars) {

@@ -542,7 +542,8 @@ export async function humanMindIntercept(chat, contextSize, abort, type) {
       topK: settings.behavior.maxRetrievedMemories,
     });
 
-    // 5. 构建小模型友好提示词并注入至最新消息前 1 轮深度
+    // 5. 构建小模型友好提示词并注入至最新消息前 1 轮深度（若已启用 HumanPulse 则自动让位情绪与分寸块）
+    const humanPulseActive = Boolean(globalThis.__HUMAN_PULSE_ACTIVE__);
     const injectionText = buildInjectionPrompt({
       state: workingState,
       emotionReport,
@@ -550,6 +551,7 @@ export async function humanMindIntercept(chat, contextSize, abort, type) {
       retrievalResult,
       queryText,
       maxChars: settings.behavior.maxPromptChars,
+      omitEmotionAndStance: humanPulseActive,
     });
     injectSystemPrompt(injectionText, DEFAULT_INJECTION_DEPTH);
 
